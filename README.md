@@ -127,6 +127,8 @@ pnpm desktop:dev     # 开发：pnpm dev + 桌面窗口，热更新（首次需�
 
 `desktop:build` 会先下载 Node 运行时（国内可设 `NODE_MIRROR=https://npmmirror.com/mirrors/node`）。只能构建本机平台的安装包；推送 `v*` tag 时 GitHub Actions 会构建 macOS（arm64 / x64）和 Windows 包并放进草稿 Release。
 
+工作原理、构建细节和排错见 [docs/desktop.md](docs/desktop.md)，发版流程见 [RELEASING.md](RELEASING.md)。
+
 ### 开发模式
 
 ```bash
