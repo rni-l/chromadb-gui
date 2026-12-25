@@ -1,15 +1,16 @@
 import type { EmbeddingProfileInput, EmbeddingProfilePublic, EmbeddingProviderType, OllamaModelInfo } from "@shared/types";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, ChevronRight, Cpu, Download, FileUp, HardDrive, Pencil, Plus, RefreshCw, Trash2, Zap } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronRight, Copy, Cpu, Download, HardDrive, Pencil, Plus, RefreshCw, Trash2, Zap } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { ImportConfigButton, SingleConfigExportDialog, triggerDownload, type SingleExportTarget } from "@/components/ConfigTransfer";
 import { confirm } from "@/components/confirm";
 import { JsonEditor } from "@/components/JsonEditor";
 import { Badge, Button, Dialog, ErrorBox, Field, Input, Select } from "@/components/ui";
 import { PageHeader } from "@/layout/AppShell";
 import { api } from "@/lib/api";
-import { keys, useProfiles, useSettings } from "@/lib/queries";
-import { cn, parseJsonObject } from "@/lib/utils";
+import { keys, useConnections, useProfiles, useSettings } from "@/lib/queries";
+import { cn, copyText, parseJsonObject } from "@/lib/utils";
 
 interface Preset {
   label: string;
@@ -57,6 +58,7 @@ function fmtBytes(bytes: number) {
 export function SettingsPage() {
   const { data: profiles } = useProfiles();
   const [editing, setEditing] = useState<{ open: boolean; profile?: EmbeddingProfilePublic }>({ open: false });
+  const [exportTarget, setExportTarget] = useState<SingleExportTarget | null>(null);
   const qc = useQueryClient();
 
   const remove = useMutation({
@@ -76,9 +78,12 @@ export function SettingsPage() {
                 <h2 className="text-[15px] font-semibold">Embedding 配置</h2>
                 <p className="mt-0.5 text-xs text-muted">用于写入文档和语义检索。打开集合时会按集合声明的 embedding function 自动匹配（模型名 + 地址）。</p>
               </div>
-              <Button variant="primary" onClick={() => setEditing({ open: true })}>
-                <Plus /> 添加
-              </Button>
+              <div className="flex items-center gap-2">
+                <ImportConfigButton label="导入" variant="outline" />
+                <Button variant="primary" onClick={() => setEditing({ open: true })}>
+                  <Plus /> 添加
+                </Button>
+              </div>
             </div>
             <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-panel">
               {profiles?.map((p) => (
@@ -98,6 +103,15 @@ export function SettingsPage() {
                   </div>
                   {!p.builtin ? (
                     <>
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={() => setExportTarget({ kind: "profile", id: p.id, name: p.name, hasSecret: p.hasApiKey })}
+                        aria-label="导出配置"
+                        title="导出此 Embedding 配置"
+                      >
+                        <Download />
+                      </Button>
                       <Button variant="ghost" size="icon-sm" onClick={() => setEditing({ open: true, profile: p })} aria-label="编辑">
                         <Pencil />
                       </Button>
@@ -124,6 +138,7 @@ export function SettingsPage() {
         </div>
       </div>
       <ProfileDialog open={editing.open} profile={editing.profile} onOpenChange={(open) => setEditing((e) => ({ ...e, open }))} />
+      <SingleConfigExportDialog target={exportTarget} onOpenChange={(open) => !open && setExportTarget(null)} />
     </div>
   );
 }
@@ -224,61 +239,69 @@ function LocalModelSection() {
 }
 
 function ConfigBackupSection() {
-  const qc = useQueryClient();
+  const { data: connections } = useConnections();
+  const { data: profiles } = useProfiles();
+  const [includeSecrets, setIncludeSecrets] = useState(false);
+  const [copying, setCopying] = useState(false);
 
-  const doExport = async () => {
-    try {
-      const cfg = await api.settings.exportConfig();
-      const blob = new Blob([JSON.stringify(cfg, null, 2)], { type: "application/json;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `chromadb-gui-config-${new Date().toISOString().slice(0, 10)}.json`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      toast.success("已导出脱敏配置（不含密码与 API Key）");
-    } catch (e) {
-      toast.error((e as Error).message);
-    }
+  const customProfileCount = (profiles ?? []).filter((p) => !p.builtin).length;
+  const connCount = connections?.length ?? 0;
+
+  const doExport = () => {
+    triggerDownload(api.settings.exportConfigUrl({ includeSecrets, download: true }));
+    toast.success(includeSecrets ? "已导出完整配置（包含明文凭据与 API Key）" : "已导出脱敏配置（不含密码与 API Key）");
   };
 
-  const doImport = async (file: File) => {
+  const doCopy = async () => {
+    setCopying(true);
     try {
-      const data = JSON.parse(await file.text());
-      const res = await api.settings.importConfig(data);
-      qc.invalidateQueries({ queryKey: keys.connections });
-      qc.invalidateQueries({ queryKey: keys.profiles });
-      qc.invalidateQueries({ queryKey: keys.settings });
-      toast.success(`导入完成：新增 ${res.importedConnections} 个连接、${res.importedProfiles} 个 Embedding 配置（跳过 ${res.skipped} 个重复项）`);
+      const cfg = await api.settings.exportConfig({ includeSecrets });
+      await copyText(JSON.stringify(cfg, null, 2));
+      toast.success(includeSecrets ? "已复制完整配置 JSON（包含明文凭据与 API Key）" : "已复制脱敏配置 JSON");
     } catch (e) {
-      toast.error(`导入失败：${(e as Error).message}`);
+      toast.error((e as Error).message);
+    } finally {
+      setCopying(false);
     }
   };
 
   return (
-    <section>
-      <h2 className="text-[15px] font-semibold">配置备份与迁移</h2>
-      <p className="mt-0.5 mb-3 text-xs text-muted">
-        导出连接与 Embedding 配置用于换机迁移。为保证安全，导出文件严格脱敏，不包含连接凭据和 API Key。
-      </p>
+    <section className="space-y-3">
+      <div>
+        <h2 className="text-[15px] font-semibold">配置备份与迁移</h2>
+        <p className="mt-0.5 text-xs text-muted">
+          导出全部连接（{connCount}）、Embedding 配置（{customProfileCount}）、集合绑定关系与全局设置，用于换机迁移或团队共享。导入时会自动跳过重复项并还原集合绑定。
+        </p>
+      </div>
+
+      <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-border bg-panel px-4 py-3">
+        <input
+          type="checkbox"
+          checked={includeSecrets}
+          onChange={(e) => setIncludeSecrets(e.target.checked)}
+          className="mt-0.5 accent-[var(--accent)]"
+        />
+        <span>
+          <span className="block text-xs font-medium">导出时包含连接凭据（Token / 密码）与 Embedding API Key</span>
+          <span className="block text-[11px] leading-snug text-subtle">默认关闭（脱敏导出）。仅在个人可信环境下换机备份时开启。</span>
+        </span>
+      </label>
+
+      {includeSecrets ? (
+        <div className="flex items-start gap-2 rounded-md bg-warn-soft px-3 py-2 text-xs text-warn">
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+          <span>当前已开启明文密钥导出：导出的 JSON 将包含连接凭据与 API Key，请妥善保管，切勿上传至公开仓库或发送给他人。</span>
+        </div>
+      ) : null}
+
       <div className="flex flex-wrap items-center gap-2">
-        <Button variant="outline" onClick={doExport}>
+        <Button variant="primary" onClick={doExport}>
           <Download /> 导出配置 (JSON)
         </Button>
-        <label className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md border border-border bg-panel px-3 text-[13px] font-medium text-fg hover:bg-hover">
-          <FileUp className="size-3.5" />
-          导入配置 (JSON)
-          <input
-            type="file"
-            accept=".json"
-            className="hidden"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) doImport(f);
-              e.target.value = "";
-            }}
-          />
-        </label>
+        <Button variant="outline" onClick={doCopy} loading={copying}>
+          <Copy /> 复制 JSON
+        </Button>
+        <ImportConfigButton label="导入配置 (JSON)" variant="outline" />
       </div>
     </section>
   );

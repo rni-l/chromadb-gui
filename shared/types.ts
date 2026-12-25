@@ -242,18 +242,44 @@ export interface LocalModelStatus {
   path: string;
 }
 
+export type ExportedConnection = ConnectionPublic & {
+  credentials?: string;
+};
+
+export type ExportedEmbeddingProfile = EmbeddingProfilePublic & {
+  apiKey?: string;
+};
+
 export interface ExportedConfig {
   version: 1;
   exportedAt: string;
-  connections: ConnectionPublic[];
-  embeddingProfiles: EmbeddingProfilePublic[];
-  settings: AppSettings;
+  includesSecrets?: boolean;
+  scope?: "all" | "connection" | "profile";
+  connections: ExportedConnection[];
+  embeddingProfiles: ExportedEmbeddingProfile[];
+  /** `${connectionId}/${collectionId}` → embedding profile id */
+  bindings?: Record<string, string>;
+  settings?: AppSettings;
 }
 
 export interface ImportConfigResult {
   importedConnections: number;
   importedProfiles: number;
+  importedBindings: number;
   skipped: number;
+}
+
+export interface ExportedCollectionConfig {
+  version: 1;
+  exportedAt: string;
+  name: string;
+  tenant: string;
+  database: string;
+  space: Space;
+  dimension: number | null;
+  metadata: Metadata | null;
+  configuration: CollectionConfigurationJson;
+  embedding: EmbeddingResolution;
 }
 
 export interface EmbeddingProfilePublic extends Omit<EmbeddingProfile, "apiKey"> {

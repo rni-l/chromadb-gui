@@ -1,15 +1,16 @@
 import type { CollectionDetail, Metadata } from "@shared/types";
 import { useMutation } from "@tanstack/react-query";
-import { Copy, Eraser, Trash2 } from "lucide-react";
+import { Copy, Download, Eraser, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
+import { triggerDownload } from "@/components/ConfigTransfer";
 import { confirm } from "@/components/confirm";
 import { JsonEditor } from "@/components/JsonEditor";
 import { Badge, Button, ErrorBox, Field, Input, Select } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useInvalidateCollection, useProfiles, useReadOnly } from "@/lib/queries";
-import { parseJsonObject, spaceLabel } from "@/lib/utils";
+import { copyText, parseJsonObject, spaceLabel } from "@/lib/utils";
 import type { CollectionCtx } from "../CollectionPage";
 
 function Card({ title, description, children }: { title: string; description?: React.ReactNode; children: React.ReactNode }) {
@@ -34,6 +35,7 @@ export function SettingsTab({ ctx, detail, onCopy }: { ctx: CollectionCtx; detai
   const [meta, setMeta] = useState("");
   const [efSearch, setEfSearch] = useState("");
   const [profileId, setProfileId] = useState("");
+  const [copyingConfig, setCopyingConfig] = useState(false);
   const hnsw = detail.configuration.hnsw ?? (detail.configuration.spann as Record<string, number> | null) ?? {};
 
   useEffect(() => {
@@ -191,6 +193,41 @@ export function SettingsTab({ ctx, detail, onCopy }: { ctx: CollectionCtx; detai
       </fieldset>
 
       <ErrorBox error={update.error} />
+
+      <Card
+        title="配置导出"
+        description="导出当前集合的 Metadata、距离度量、HNSW 索引参数与 Embedding 声明（不含记录数据与密钥），可用于归档或在新建集合时快速复用。"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            onClick={() => {
+              triggerDownload(api.collections.exportConfigUrl(cid, db, col, true));
+              toast.success("已导出集合配置 (JSON)");
+            }}
+          >
+            <Download /> 导出配置 (JSON)
+          </Button>
+          <Button
+            variant="outline"
+            loading={copyingConfig}
+            onClick={async () => {
+              setCopyingConfig(true);
+              try {
+                const cfg = await api.collections.exportConfig(cid, db, col);
+                await copyText(JSON.stringify(cfg, null, 2));
+                toast.success("已复制集合配置 JSON");
+              } catch (e) {
+                toast.error((e as Error).message);
+              } finally {
+                setCopyingConfig(false);
+              }
+            }}
+          >
+            <Copy /> 复制 JSON
+          </Button>
+        </div>
+      </Card>
 
       <Card title="复制与删除">
         <div className="flex items-center justify-between gap-4">

@@ -13,6 +13,7 @@ import type {
   DeleteRecordsInput,
   EmbeddingProfileInput,
   EmbeddingProfilePublic,
+  ExportedCollectionConfig,
   ExportedConfig,
   GetRecordsInput,
   GetRecordsResult,
@@ -88,6 +89,10 @@ export const api = {
     remove: (cid: string, db: string, name: string) => request<void>("DELETE", col(cid, db, name)),
     schema: (cid: string, db: string, name: string, sample = 500) =>
       request<CollectionSchema>("GET", `${col(cid, db, name)}/schema?sample=${sample}`),
+    exportConfig: (cid: string, db: string, name: string) =>
+      request<ExportedCollectionConfig>("GET", `${col(cid, db, name)}/config/export`),
+    exportConfigUrl: (cid: string, db: string, name: string, download = true) =>
+      `/api${col(cid, db, name)}/config/export${download ? "?download=1" : ""}`,
   },
   records: {
     get: (cid: string, db: string, name: string, input: GetRecordsInput, signal?: AbortSignal) =>
@@ -139,7 +144,23 @@ export const api = {
     localModel: () => request<LocalModelStatus>("GET", "/settings/local-model"),
     downloadLocalModel: () => request<LocalModelStatus & { dimension: number; latencyMs: number }>("POST", "/settings/local-model/download"),
     clearLocalModel: () => request<LocalModelStatus>("DELETE", "/settings/local-model"),
-    exportConfig: () => request<ExportedConfig>("GET", "/settings/export-config"),
+    exportConfig: (opts?: { includeSecrets?: boolean; connectionId?: string; profileId?: string }) => {
+      const q = new URLSearchParams();
+      if (opts?.includeSecrets) q.set("includeSecrets", "1");
+      if (opts?.connectionId) q.set("connectionId", opts.connectionId);
+      if (opts?.profileId) q.set("profileId", opts.profileId);
+      const qs = q.toString();
+      return request<ExportedConfig>("GET", `/settings/export-config${qs ? `?${qs}` : ""}`);
+    },
+    exportConfigUrl: (opts?: { includeSecrets?: boolean; connectionId?: string; profileId?: string; download?: boolean }) => {
+      const q = new URLSearchParams();
+      if (opts?.includeSecrets) q.set("includeSecrets", "1");
+      if (opts?.connectionId) q.set("connectionId", opts.connectionId);
+      if (opts?.profileId) q.set("profileId", opts.profileId);
+      if (opts?.download !== false) q.set("download", "1");
+      const qs = q.toString();
+      return `/api/settings/export-config${qs ? `?${qs}` : ""}`;
+    },
     importConfig: (data: unknown) => request<ImportConfigResult>("POST", "/settings/import-config", data),
   },
   migrations: {

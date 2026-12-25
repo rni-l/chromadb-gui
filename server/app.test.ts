@@ -9,7 +9,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { CollectionDetail, CollectionSchema, ExportedConfig, GetRecordsResult, ImportConfigResult, LocalModelStatus, MigrationJob, SearchResult } from "../shared/types.ts";
+import type { CollectionDetail, CollectionSchema, ExportedCollectionConfig, ExportedConfig, GetRecordsResult, ImportConfigResult, LocalModelStatus, MigrationJob, SearchResult } from "../shared/types.ts";
 import { createApp } from "./app.ts";
 import { ConfigStore } from "./config-store.ts";
 
@@ -324,31 +324,59 @@ describe.skipIf(!reachable)("API against Chroma", () => {
     expect(target.data.embedding.profileId).toBe(profile2.id);
     await call("DELETE", col("docs_reembed"));
   });
+
+  it("exports collection configuration as JSON and attachment", async () => {
+    const res = await app.request(`/api${col("docs")}/config/export`);
+    expect(res.status).toBe(200);
+    const cfg = (await res.json()) as ExportedCollectionConfig;
+    expect(cfg.version).toBe(1);
+    expect(cfg.name).toBe("docs");
+    expect(cfg.space).toBe("cosine");
+    expect(cfg.metadata).toEqual({ purpose: "test" });
+    expect(cfg.configuration.embedding_function?.name).toBe("openai");
+    expect(cfg.embedding.profileName).toBe("fake");
+
+    const dl = await app.request(`/api${col("docs")}/config/export?download=1`);
+    expect(dl.status).toBe(200);
+    expect(dl.headers.get("content-disposition")).toMatch(/attachment; filename\*=UTF-8''docs-config\.json/);
+  });
 });
 
 describe("Config export/import and local model status", () => {
   it("exports masked config and imports without duplicates", async () => {
     const dir1 = mkdtempSync(join(tmpdir(), "chromadb-gui-cfg1-"));
     const dir2 = mkdtempSync(join(tmpdir(), "chromadb-gui-cfg2-"));
-    const app1 = createApp(new ConfigStore(dir1)).app;
-    const app2 = createApp(new ConfigStore(dir2)).app;
+    const store1 = new ConfigStore(dir1);
+    const store2 = new ConfigStore(dir2);
+    const app1 = createApp(store1).app;
+    const app2 = createApp(store2).app;
 
-    await app1.request("/api/connections", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: "prod", url: "http://localhost:8010", authType: "bearer", credentials: "secret-token", readOnly: true }),
-    });
-    await app1.request("/api/embedding-profiles", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: "gem", type: "gemini", model: "gemini-embedding-001", apiKey: "gem-secret" }),
-    });
+    const conn = (await (
+      await app1.request("/api/connections", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "prod", url: "http://localhost:8010", authType: "bearer", credentials: "secret-token", readOnly: true }),
+      })
+    ).json()) as { id: string };
+    const prof = (await (
+      await app1.request("/api/embedding-profiles", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "gem", type: "gemini", model: "gemini-embedding-001", apiKey: "gem-secret" }),
+      })
+    ).json()) as { id: string };
+    store1.setBinding(conn.id, "col-uuid-1", prof.id);
 
     const exported = (await (await app1.request("/api/settings/export-config")).json()) as ExportedConfig;
+    expect(exported.includesSecrets).toBe(false);
+    expect(exported.scope).toBe("all");
     expect(exported.connections).toHaveLength(1);
-    expect((exported.connections[0] as unknown as Record<string, unknown>).credentials).toBeUndefined();
+    expect(exported.connections[0].credentials).toBeUndefined();
+    expect(exported.connections[0].hasCredentials).toBe(true);
     expect(exported.embeddingProfiles).toHaveLength(1);
-    expect((exported.embeddingProfiles[0] as unknown as Record<string, unknown>).apiKey).toBeUndefined();
+    expect(exported.embeddingProfiles[0].apiKey).toBeUndefined();
+    expect(exported.embeddingProfiles[0].hasApiKey).toBe(true);
+    expect(exported.bindings).toEqual({ [`${conn.id}/col-uuid-1`]: prof.id });
 
     const imp1 = (await (
       await app2.request("/api/settings/import-config", {
@@ -357,7 +385,12 @@ describe("Config export/import and local model status", () => {
         body: JSON.stringify(exported),
       })
     ).json()) as ImportConfigResult;
-    expect(imp1).toEqual({ importedConnections: 1, importedProfiles: 1, skipped: 0 });
+    expect(imp1).toEqual({ importedConnections: 1, importedProfiles: 1, importedBindings: 1, skipped: 0 });
+    const newConn = store2.allConnections()[0];
+    const newProf = store2.allUserProfiles()[0];
+    expect(newConn.credentials).toBeUndefined();
+    expect(newProf.apiKey).toBeUndefined();
+    expect(store2.getBinding(newConn.id, "col-uuid-1")).toBe(newProf.id);
 
     const imp2 = (await (
       await app2.request("/api/settings/import-config", {
@@ -366,10 +399,82 @@ describe("Config export/import and local model status", () => {
         body: JSON.stringify(exported),
       })
     ).json()) as ImportConfigResult;
-    expect(imp2).toEqual({ importedConnections: 0, importedProfiles: 0, skipped: 2 });
+    expect(imp2).toEqual({ importedConnections: 0, importedProfiles: 0, importedBindings: 0, skipped: 2 });
 
     const lm = (await (await app2.request("/api/settings/local-model")).json()) as LocalModelStatus;
     expect(lm.cached).toBe(false);
     expect(lm.sizeBytes).toBe(0);
+  });
+
+  it("supports exporting secrets, download headers, and single connection/profile export", async () => {
+    const dir1 = mkdtempSync(join(tmpdir(), "chromadb-gui-cfg3-"));
+    const dir2 = mkdtempSync(join(tmpdir(), "chromadb-gui-cfg4-"));
+    const store1 = new ConfigStore(dir1);
+    const store2 = new ConfigStore(dir2);
+    const app1 = createApp(store1).app;
+    const app2 = createApp(store2).app;
+
+    const conn = (await (
+      await app1.request("/api/connections", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "cloud prod", url: "https://api.trychroma.com", authType: "x-chroma-token", credentials: "tok-123" }),
+      })
+    ).json()) as { id: string };
+    const prof = (await (
+      await app1.request("/api/embedding-profiles", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "my openai", type: "openai", model: "text-embedding-3-small", apiKey: "sk-live-xyz" }),
+      })
+    ).json()) as { id: string };
+    store1.setBinding(conn.id, "col-99", prof.id);
+
+    // Full download with secrets
+    const dlRes = await app1.request("/api/settings/export-config?includeSecrets=1&download=1");
+    expect(dlRes.status).toBe(200);
+    expect(dlRes.headers.get("content-disposition")).toMatch(/attachment; filename\*=UTF-8''chromadb-gui-config-.*-with-secrets\.json/);
+    const full = (await dlRes.json()) as ExportedConfig;
+    expect(full.includesSecrets).toBe(true);
+    expect(full.connections[0].credentials).toBe("tok-123");
+    expect(full.embeddingProfiles[0].apiKey).toBe("sk-live-xyz");
+
+    // Import full backup with secrets into fresh store
+    const imp = (await (
+      await app2.request("/api/settings/import-config", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(full),
+      })
+    ).json()) as ImportConfigResult;
+    expect(imp).toEqual({ importedConnections: 1, importedProfiles: 1, importedBindings: 1, skipped: 0 });
+    expect(store2.allConnections()[0].credentials).toBe("tok-123");
+    expect(store2.allUserProfiles()[0].apiKey).toBe("sk-live-xyz");
+
+    // Single connection export (masked by default + attachment filename)
+    const connDl = await app1.request(`/api/settings/export-config?connectionId=${conn.id}&download=1`);
+    expect(connDl.status).toBe(200);
+    expect(connDl.headers.get("content-disposition")).toMatch(/chromadb-connection-cloud-prod\.json/);
+    const singleConn = (await connDl.json()) as ExportedConfig;
+    expect(singleConn.scope).toBe("connection");
+    expect(singleConn.connections).toHaveLength(1);
+    expect(singleConn.connections[0].credentials).toBeUndefined();
+    expect(singleConn.embeddingProfiles).toHaveLength(0);
+    expect(singleConn.bindings).toEqual({ [`${conn.id}/col-99`]: prof.id });
+
+    // Single profile export (with secrets)
+    const profDl = await app1.request(`/api/settings/export-config?profileId=${prof.id}&includeSecrets=1&download=1`);
+    expect(profDl.status).toBe(200);
+    expect(profDl.headers.get("content-disposition")).toMatch(/chromadb-embedding-my-openai-with-secrets\.json/);
+    const singleProf = (await profDl.json()) as ExportedConfig;
+    expect(singleProf.scope).toBe("profile");
+    expect(singleProf.connections).toHaveLength(0);
+    expect(singleProf.embeddingProfiles).toHaveLength(1);
+    expect(singleProf.embeddingProfiles[0].apiKey).toBe("sk-live-xyz");
+
+    // Builtin profile and nonexistent IDs return proper errors
+    expect((await app1.request("/api/settings/export-config?profileId=default")).status).toBe(400);
+    expect((await app1.request("/api/settings/export-config?connectionId=missing")).status).toBe(404);
+    expect((await app1.request(`/api/settings/export-config?connectionId=${conn.id}&profileId=${prof.id}`)).status).toBe(400);
   });
 });

@@ -4,6 +4,7 @@ import {
   ArrowRightLeft,
   ChevronRight,
   Database,
+  Download,
   Layers,
   Monitor,
   Moon,
@@ -19,6 +20,7 @@ import {
 import { useEffect, useState } from "react";
 import { Link, NavLink, useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
+import { SingleConfigExportDialog, type SingleExportTarget } from "@/components/ConfigTransfer";
 import { ConnectionDialog } from "@/components/ConnectionDialog";
 import { confirm } from "@/components/confirm";
 import { Button, Kbd, Menu, MenuItem, MenuSeparator, Spinner, Tip } from "@/components/ui";
@@ -29,6 +31,7 @@ import { cn, fmtNum } from "@/lib/utils";
 export function Sidebar({ onOpenCommand }: { onOpenCommand?: () => void }) {
   const { data: connections, isLoading } = useConnections();
   const [dialog, setDialog] = useState<{ open: boolean; editing?: ConnectionPublic }>({ open: false });
+  const [exportTarget, setExportTarget] = useState<SingleExportTarget | null>(null);
 
   return (
     <aside className="flex w-64 shrink-0 flex-col border-r border-border bg-sunken">
@@ -71,7 +74,12 @@ export function Sidebar({ onOpenCommand }: { onOpenCommand?: () => void }) {
           </button>
         ) : null}
         {connections?.map((c) => (
-          <ConnectionNode key={c.id} conn={c} onEdit={() => setDialog({ open: true, editing: c })} />
+          <ConnectionNode
+            key={c.id}
+            conn={c}
+            onEdit={() => setDialog({ open: true, editing: c })}
+            onExport={() => setExportTarget({ kind: "connection", id: c.id, name: c.name, hasSecret: c.hasCredentials })}
+          />
         ))}
       </nav>
 
@@ -86,11 +94,12 @@ export function Sidebar({ onOpenCommand }: { onOpenCommand?: () => void }) {
       </div>
 
       <ConnectionDialog open={dialog.open} editing={dialog.editing} onOpenChange={(open) => setDialog((d) => ({ ...d, open }))} />
+      <SingleConfigExportDialog target={exportTarget} onOpenChange={(open) => !open && setExportTarget(null)} />
     </aside>
   );
 }
 
-function ConnectionNode({ conn, onEdit }: { conn: ConnectionPublic; onEdit: () => void }) {
+function ConnectionNode({ conn, onEdit, onExport }: { conn: ConnectionPublic; onEdit: () => void; onExport: () => void }) {
   const params = useParams();
   const active = params.cid === conn.id;
   const [open, setOpen] = useState(active);
@@ -137,6 +146,9 @@ function ConnectionNode({ conn, onEdit }: { conn: ConnectionPublic; onEdit: () =
           </MenuItem>
           <MenuItem onSelect={onEdit}>
             <Pencil /> 编辑连接
+          </MenuItem>
+          <MenuItem onSelect={onExport}>
+            <Download /> 导出配置
           </MenuItem>
           <MenuSeparator />
           <MenuItem

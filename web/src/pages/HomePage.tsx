@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, Boxes, Plus, ScatterChart, Search, Server } from "lucide-react";
 import { useState } from "react";
 import { Link, Navigate, useParams } from "react-router-dom";
+import { ImportConfigButton } from "@/components/ConfigTransfer";
 import { ConnectionDialog } from "@/components/ConnectionDialog";
 import { Badge, Button, Empty, ErrorBox, Spinner } from "@/components/ui";
 import { PageHeader } from "@/layout/AppShell";
@@ -24,9 +25,12 @@ export function HomePage() {
             title="连接"
             subtitle="选择一个 Chroma 连接开始浏览"
             actions={
-              <Button variant="primary" onClick={() => setOpen(true)}>
-                <Plus /> 新建连接
-              </Button>
+              <div className="flex items-center gap-2">
+                <ImportConfigButton label="导入配置" variant="outline" />
+                <Button variant="primary" onClick={() => setOpen(true)}>
+                  <Plus /> 新建连接
+                </Button>
+              </div>
             }
           />
           <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-3 p-6">
@@ -81,9 +85,12 @@ function Welcome({ onAdd }: { onAdd: () => void }) {
       <Logo className="size-12" />
       <h1 className="mt-5 text-2xl font-semibold tracking-tight">Chroma GUI</h1>
       <p className="mt-2 text-sm text-muted">本地运行的 ChromaDB 1.x 可视化管理工具。先添加一个连接。</p>
-      <Button variant="primary" className="mt-6" onClick={onAdd}>
-        <Server /> 添加连接
-      </Button>
+      <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
+        <Button variant="primary" onClick={onAdd}>
+          <Server /> 添加连接
+        </Button>
+        <ImportConfigButton label="导入配置" variant="outline" />
+      </div>
       <div className="mt-12 grid w-full gap-3 text-left sm:grid-cols-3">
         {features.map((f) => (
           <div key={f.title} className="rounded-xl border border-border bg-panel p-4">

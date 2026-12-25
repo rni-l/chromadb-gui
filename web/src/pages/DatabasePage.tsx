@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUp, ArrowUpDown, Building2, ChevronDown, Copy, Database
 import { useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
+import { triggerDownload } from "@/components/ConfigTransfer";
 import { CopyCollectionDialog } from "@/components/CopyCollectionDialog";
 import { CreateCollectionDialog } from "@/components/CreateCollectionDialog";
 import { confirm } from "@/components/confirm";
@@ -247,15 +248,16 @@ export function DatabasePage() {
                           <MenuItem onSelect={() => setCopyTarget(c.name)}>
                             <Copy /> 复制 / 迁移
                           </MenuItem>
+                          <MenuItem onSelect={() => triggerDownload(api.exportUrl(cid, db, c.name, { format: "jsonl", embeddings: false }))}>
+                            <Download /> 导出 JSONL
+                          </MenuItem>
                           <MenuItem
                             onSelect={() => {
-                              const a = document.createElement("a");
-                              a.href = api.exportUrl(cid, db, c.name, { format: "jsonl", embeddings: false });
-                              a.download = "";
-                              a.click();
+                              triggerDownload(api.collections.exportConfigUrl(cid, db, c.name, true));
+                              toast.success(`已导出集合「${c.name}」配置`);
                             }}
                           >
-                            <Download /> 导出 JSONL
+                            <Download /> 导出配置 (JSON)
                           </MenuItem>
                           {!readOnly ? <MenuSeparator /> : null}
                           {!readOnly ? (

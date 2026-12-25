@@ -66,6 +66,10 @@ export class ConfigStore {
     return this.cfg.connections.map(maskConnection);
   }
 
+  allConnections(): ConnectionConfig[] {
+    return this.cfg.connections.map((c) => ({ ...c }));
+  }
+
   getConnection(id: string): ConnectionConfig | undefined {
     return this.cfg.connections.find((c) => c.id === id);
   }
@@ -104,6 +108,10 @@ export class ConfigStore {
     return [DEFAULT_PROFILE, ...this.cfg.embeddingProfiles];
   }
 
+  allUserProfiles(): EmbeddingProfile[] {
+    return this.cfg.embeddingProfiles.map((p) => ({ ...p, ...(p.headers ? { headers: { ...p.headers } } : {}) }));
+  }
+
   getProfile(id: string): EmbeddingProfile | undefined {
     return this.allProfiles().find((p) => p.id === id);
   }
@@ -135,6 +143,10 @@ export class ConfigStore {
 
   getBinding(connectionId: string, collectionId: string): string | undefined {
     return this.cfg.bindings[`${connectionId}/${collectionId}`];
+  }
+
+  getBindings(): Record<string, string> {
+    return { ...this.cfg.bindings };
   }
 
   setBinding(connectionId: string, collectionId: string, profileId: string | null) {

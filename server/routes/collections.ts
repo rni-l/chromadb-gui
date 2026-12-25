@@ -7,6 +7,7 @@ import type {
   CollectionDetail,
   CollectionInfo,
   CollectionSchema,
+  ExportedCollectionConfig,
   GetRecordsResult,
   Metadata,
   MetadataFieldStat,
@@ -99,6 +100,30 @@ export function collectionRoutes({ store, pool }: Deps) {
     const { profile: _p, ...embedding } = resolveEmbedding(store, s.connectionId, s.info.id, s.info.configuration.embedding_function);
     const detail: CollectionDetail = { ...s.info, count, space: spaceOf(s.info), embedding };
     return c.json(detail);
+  });
+
+  r.get("/:name/config/export", async (c) => {
+    const s = await load(c);
+    const { profile: _p, ...embedding } = resolveEmbedding(store, s.connectionId, s.info.id, s.info.configuration.embedding_function);
+    const exported: ExportedCollectionConfig = {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      name: s.info.name,
+      tenant: s.info.tenant,
+      database: s.info.database,
+      space: spaceOf(s.info),
+      dimension: s.info.dimension ?? null,
+      metadata: s.info.metadata,
+      configuration: s.info.configuration,
+      embedding,
+    };
+    const download = c.req.query("download") === "1" || c.req.query("download") === "true";
+    if (download) {
+      c.header("content-type", "application/json; charset=utf-8");
+      c.header("content-disposition", `attachment; filename*=UTF-8''${encodeURIComponent(`${s.info.name}-config.json`)}`);
+      return c.body(JSON.stringify(exported, null, 2));
+    }
+    return c.json(exported);
   });
 
   r.patch("/:name", async (c) => {
