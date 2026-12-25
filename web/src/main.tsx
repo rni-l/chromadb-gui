@@ -4,9 +4,11 @@ import { createRoot } from "react-dom/client";
 import { createBrowserRouter, RouterProvider } from "react-router-dom";
 import { Toaster } from "sonner";
 import { ConfirmHost } from "./components/confirm";
+import { RouteErrorBoundary } from "./components/RouteErrorBoundary";
 import { TooltipProvider } from "./components/ui";
 import "./index.css";
 import { AppShell } from "./layout/AppShell";
+import { tryReloadOnce } from "./lib/lazy";
 import { CollectionPage } from "./pages/CollectionPage";
 import { DatabasePage } from "./pages/DatabasePage";
 import { ConnectionRedirect, HomePage } from "./pages/HomePage";
@@ -19,16 +21,26 @@ const queryClient = new QueryClient({
   },
 });
 
+window.addEventListener("vite:preloadError", (event) => {
+  if (tryReloadOnce()) event.preventDefault();
+});
+
 const router = createBrowserRouter([
   {
     element: <AppShell />,
+    errorElement: <RouteErrorBoundary fullPage />,
     children: [
-      { path: "/", element: <HomePage /> },
-      { path: "/c/:cid", element: <ConnectionRedirect /> },
-      { path: "/c/:cid/:db", element: <DatabasePage /> },
-      { path: "/c/:cid/:db/:col", element: <CollectionPage /> },
-      { path: "/migrations", element: <MigrationsPage /> },
-      { path: "/settings", element: <SettingsPage /> },
+      {
+        errorElement: <RouteErrorBoundary />,
+        children: [
+          { path: "/", element: <HomePage /> },
+          { path: "/c/:cid", element: <ConnectionRedirect /> },
+          { path: "/c/:cid/:db", element: <DatabasePage /> },
+          { path: "/c/:cid/:db/:col", element: <CollectionPage /> },
+          { path: "/migrations", element: <MigrationsPage /> },
+          { path: "/settings", element: <SettingsPage /> },
+        ],
+      },
     ],
   },
 ]);

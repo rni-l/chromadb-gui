@@ -1,10 +1,11 @@
 import { Copy, Database, Layers, Lock, RefreshCw, ScatterChart, Search, Settings2, Table2 } from "lucide-react";
-import { lazy, Suspense, useState } from "react";
+import { Suspense, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { CopyCollectionDialog } from "@/components/CopyCollectionDialog";
 import { RecordDrawer } from "@/components/RecordDrawer";
 import { Badge, Button, Empty, ErrorBox, Spinner, Tabs, TabsContent, TabsList, TabsTrigger, Tip } from "@/components/ui";
 import { PageHeader } from "@/layout/AppShell";
+import { lazyWithReload } from "@/lib/lazy";
 import { useCollection, useConnections, useInvalidateCollection } from "@/lib/queries";
 import { fmtNum } from "@/lib/utils";
 import { DataTab } from "./collection/DataTab";
@@ -12,7 +13,7 @@ import { SearchTab } from "./collection/SearchTab";
 import { SettingsTab } from "./collection/SettingsTab";
 
 // ECharts + UMAP are the bulk of the bundle; load them only when the tab opens.
-const VisualizeTab = lazy(() => import("./collection/VisualizeTab").then((m) => ({ default: m.VisualizeTab })));
+const VisualizeTab = lazyWithReload(() => import("./collection/VisualizeTab").then((m) => ({ default: m.VisualizeTab })));
 
 export interface CollectionCtx {
   cid: string;

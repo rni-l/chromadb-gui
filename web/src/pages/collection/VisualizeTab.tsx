@@ -441,6 +441,9 @@ function useUmap(data: ProjectionResult | undefined, nNeighbors: number) {
       else if (m.type === "done") setState({ embedding: m.embedding as [number, number][], progress: 1, running: false, error: null });
       else setState((s) => ({ ...s, running: false, error: m.message }));
     };
+    worker.onerror = (e) => {
+      setState((s) => ({ ...s, running: false, error: e.message || "UMAP Worker 加载失败" }));
+    };
     const req: UmapRequest = { data: data.scores, nNeighbors, minDist: 0.1 };
     worker.postMessage(req);
     return () => worker.terminate();

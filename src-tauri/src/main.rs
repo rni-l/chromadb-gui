@@ -9,7 +9,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tauri::webview::DownloadEvent;
 use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -174,7 +174,13 @@ fn start_server(app: &AppHandle, window: WebviewWindow) -> Result<(), String> {
         let started = Instant::now();
         while !exited.load(Ordering::SeqCst) {
             if TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
-                let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+                // Append a per-launch query param so WKWebView never serves a stale cached
+                // index.html from an earlier app version; index.html strips __boot immediately.
+                let boot = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0);
+                let url = Url::parse(&format!("http://127.0.0.1:{port}/?__boot={boot}")).unwrap();
                 let _ = window.navigate(url);
                 return;
             }

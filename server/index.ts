@@ -1,8 +1,8 @@
 import { serve } from "@hono/node-server";
-import { serveStatic } from "@hono/node-server/serve-static";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createApp } from "./app.ts";
+import { mountStatic } from "./static.ts";
 
 const port = Number(process.env.PORT ?? 4580);
 // Local single-user tool: bind to loopback only unless explicitly overridden.
@@ -24,9 +24,7 @@ if (process.env.NODE_ENV === "production") {
     console.error("web/dist 不存在，请先运行 pnpm build");
     process.exit(1);
   }
-  app.use("/*", serveStatic({ root: dist }));
-  // SPA fallback
-  app.get("*", serveStatic({ root: dist, path: "index.html" }));
+  mountStatic(app, dist);
 }
 
 // overrideGlobalObjects: node-server otherwise swaps global Request/Response for its
