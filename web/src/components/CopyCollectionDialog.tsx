@@ -4,7 +4,7 @@ import { ArrowRight, CheckCircle2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "@/lib/api";
-import { keys, useCollections, useConnections, useDatabases } from "@/lib/queries";
+import { keys, useCollections, useConnections, useDatabases, useProfiles } from "@/lib/queries";
 import { fmtNum } from "@/lib/utils";
 import { Button, Dialog, ErrorBox, Field, Input, Select } from "./ui";
 
@@ -28,12 +28,13 @@ export function useMigrationEvents(id: string | null) {
 export function MigrationProgress({ job }: { job: MigrationJob }) {
   const pct = job.total ? job.copied / job.total : job.state === "done" ? 1 : 0;
   const tone = job.state === "error" ? "bg-danger" : job.state === "cancelled" ? "bg-subtle" : job.state === "done" ? "bg-success" : "bg-accent";
+  const methodTag = job.method === "fork" ? "（fork）" : job.method === "reembed" ? "（重算向量）" : "";
   return (
     <div className="space-y-1.5">
       <div className="flex justify-between text-xs">
         <span className="text-muted">
           {{ running: "复制中…", done: "完成", error: "失败", cancelled: "已取消" }[job.state]}
-          {job.method === "fork" ? "（fork）" : ""}
+          {methodTag}
         </span>
         <span className="font-mono tabular-nums">
           {fmtNum(job.copied)} / {fmtNum(job.total)}
@@ -44,6 +45,26 @@ export function MigrationProgress({ job }: { job: MigrationJob }) {
       </div>
       {job.error ? <ErrorBox error={job.error} /> : null}
     </div>
+  );
+}
+
+/** Shared selector for keeping stored vectors vs re-embedding with another profile. */
+export function ReembedPicker({ value, onChange }: { value: string; onChange: (profileId: string) => void }) {
+  const { data: profiles } = useProfiles();
+  return (
+    <Field
+      label="向量处理方式"
+      hint={value ? "将忽略源集合旧向量，使用所选 Embedding 对每条文档重新计算向量（要求记录包含 document）" : "直接拷贝源集合的原始向量，速度快且不消耗 Embedding 接口额度"}
+    >
+      <Select value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="">保留原始向量（不重算）</option>
+        {profiles?.map((p) => (
+          <option key={p.id} value={p.id}>
+            重算向量：{p.name}
+          </option>
+        ))}
+      </Select>
+    </Field>
   );
 }
 
@@ -128,6 +149,7 @@ export function SourcePicker({ value, onChange }: { value: CollectionRef; onChan
 export function CopyCollectionDialog({ open, onOpenChange, source }: { open: boolean; onOpenChange: (o: boolean) => void; source: CollectionRef }) {
   const [target, setTarget] = useState<CollectionRef>({ ...source, collection: `${source.collection}_copy` });
   const [mode, setMode] = useState<"create" | "append">("create");
+  const [reembedProfileId, setReembedProfileId] = useState("");
   const [jobId, setJobId] = useState<string | null>(null);
   const job = useMigrationEvents(jobId);
   const qc = useQueryClient();
@@ -135,6 +157,7 @@ export function CopyCollectionDialog({ open, onOpenChange, source }: { open: boo
   useEffect(() => {
     if (open) {
       setTarget({ ...source, collection: `${source.collection}_copy` });
+      setReembedProfileId("");
       setJobId(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -144,14 +167,23 @@ export function CopyCollectionDialog({ open, onOpenChange, source }: { open: boo
     if (job?.state === "done") qc.invalidateQueries({ queryKey: keys.collections(job.input.target.connectionId, job.input.target.database) });
   }, [job?.state, job?.input, qc]);
 
-  const start = useMutation({ mutationFn: () => api.migrations.start({ source, target, mode }), onSuccess: (j) => setJobId(j.id) });
+  const start = useMutation({
+    mutationFn: () =>
+      api.migrations.start({
+        source,
+        target,
+        mode,
+        ...(reembedProfileId ? { reembedProfileId } : {}),
+      }),
+    onSuccess: (j) => setJobId(j.id),
+  });
 
   return (
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
       title="复制 / 迁移集合"
-      description="分批读取原始向量、文档与 metadata 写入目标，不重新计算 embedding"
+      description="分批读取原始向量、文档与 metadata 写入目标，也支持换用新的 Embedding 模型重算向量"
       width="max-w-2xl"
       footer={
         job?.state === "running" ? (
@@ -192,12 +224,15 @@ export function CopyCollectionDialog({ open, onOpenChange, source }: { open: boo
           </span>
         </div>
         <TargetPicker value={target} onChange={setTarget} />
-        <Field label="目标已存在时">
-          <Select value={mode} onChange={(e) => setMode(e.target.value as "create" | "append")}>
-            <option value="create">报错（只创建新集合；同库时优先尝试 fork）</option>
-            <option value="append">合并写入（upsert，同 ID 覆盖）</option>
-          </Select>
-        </Field>
+        <div className="grid gap-3 md:grid-cols-2">
+          <Field label="目标已存在时">
+            <Select value={mode} onChange={(e) => setMode(e.target.value as "create" | "append")}>
+              <option value="create">报错（只创建新集合；同库不重算时优先 fork）</option>
+              <option value="append">合并写入（upsert，同 ID 覆盖）</option>
+            </Select>
+          </Field>
+          <ReembedPicker value={reembedProfileId} onChange={setReembedProfileId} />
+        </div>
         {job ? (
           <>
             <MigrationProgress job={job} />

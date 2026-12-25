@@ -18,14 +18,19 @@ export interface CollectionCtx {
   cid: string;
   db: string;
   col: string;
-  openRecord: (id: string) => void;
+  openRecord: (id: string, list?: string[]) => void;
 }
 
 export function CollectionPage() {
   const { cid = "", db = "", col = "" } = useParams();
+  return <CollectionWorkspace key={`${cid}/${db}/${col}`} cid={cid} db={db} col={col} />;
+}
+
+function CollectionWorkspace({ cid, db, col }: { cid: string; db: string; col: string }) {
   const [params, setParams] = useSearchParams();
   const tab = params.get("tab") ?? "data";
   const [recordId, setRecordId] = useState<string | null>(null);
+  const [recordList, setRecordList] = useState<string[]>([]);
   const [similarTo, setSimilarTo] = useState<string | null>(null);
   const [copyOpen, setCopyOpen] = useState(false);
   const { data: connections } = useConnections();
@@ -34,7 +39,11 @@ export function CollectionPage() {
   const invalidate = useInvalidateCollection();
 
   const setTab = (t: string) => setParams(t === "data" ? {} : { tab: t }, { replace: true });
-  const ctx: CollectionCtx = { cid, db, col, openRecord: setRecordId };
+  const openRecord = (id: string, list?: string[]) => {
+    setRecordId(id);
+    setRecordList(list ?? []);
+  };
+  const ctx: CollectionCtx = { cid, db, col, openRecord };
 
   if (isLoading) return <Spinner className="m-auto" />;
   if (error)
@@ -142,6 +151,8 @@ export function CollectionPage() {
         db={db}
         col={col}
         recordId={recordId}
+        recordIds={recordList}
+        onNavigate={setRecordId}
         onClose={() => setRecordId(null)}
         onFindSimilar={(id) => {
           setRecordId(null);

@@ -1,19 +1,26 @@
 import type {
   AppSettings,
+  BatchMetadataInput,
   CollectionDetail,
   CollectionInfo,
+  CollectionSchema,
   ConnectionInput,
   ConnectionPublic,
   ConnectionStatus,
   CreateCollectionInput,
   DatabaseInfo,
+  DatabaseMigrationInput,
   DeleteRecordsInput,
   EmbeddingProfileInput,
   EmbeddingProfilePublic,
+  ExportedConfig,
   GetRecordsInput,
   GetRecordsResult,
+  ImportConfigResult,
+  LocalModelStatus,
   MigrationInput,
   MigrationJob,
+  OllamaModelInfo,
   ProjectionInput,
   ProjectionResult,
   SearchInput,
@@ -64,6 +71,8 @@ export const api = {
     remove: (id: string) => request<void>("DELETE", `/connections/${enc(id)}`),
     test: (input: ConnectionInput) => request<ConnectionStatus>("POST", "/connections/test", input),
     status: (id: string) => request<ConnectionStatus>("GET", `/connections/${enc(id)}/status`),
+    createTenant: (id: string, name: string) => request<{ name: string }>("POST", `/connections/${enc(id)}/tenants`, { name }),
+    switchTenant: (id: string, tenant?: string) => request<ConnectionPublic>("PUT", `/connections/${enc(id)}/tenant`, { tenant }),
   },
   databases: {
     list: (cid: string) => request<DatabaseInfo[]>("GET", `/connections/${enc(cid)}/databases`),
@@ -77,6 +86,8 @@ export const api = {
     update: (cid: string, db: string, name: string, input: UpdateCollectionInput) =>
       request<CollectionInfo>("PATCH", col(cid, db, name), input),
     remove: (cid: string, db: string, name: string) => request<void>("DELETE", col(cid, db, name)),
+    schema: (cid: string, db: string, name: string, sample = 500) =>
+      request<CollectionSchema>("GET", `${col(cid, db, name)}/schema?sample=${sample}`),
   },
   records: {
     get: (cid: string, db: string, name: string, input: GetRecordsInput, signal?: AbortSignal) =>
@@ -85,10 +96,20 @@ export const api = {
       request<{ written: number }>("POST", `${col(cid, db, name)}/records/write`, input),
     remove: (cid: string, db: string, name: string, input: DeleteRecordsInput) =>
       request<{ deleted: number | null }>("POST", `${col(cid, db, name)}/records/delete`, input),
+    batchMetadata: (cid: string, db: string, name: string, input: BatchMetadataInput) =>
+      request<{ updated: number }>("POST", `${col(cid, db, name)}/records/batch-metadata`, input),
+    truncate: (cid: string, db: string, name: string) =>
+      request<{ deleted: number }>("POST", `${col(cid, db, name)}/records/truncate`),
   },
   /** Download URL for a streamed JSONL / CSV export of the records matching `filters`. */
-  exportUrl: (cid: string, db: string, name: string, opts: { format: "jsonl" | "csv"; embeddings: boolean; where?: unknown; whereDocument?: unknown }) => {
+  exportUrl: (
+    cid: string,
+    db: string,
+    name: string,
+    opts: { format: "jsonl" | "csv"; embeddings: boolean; ids?: string[] | null; where?: unknown; whereDocument?: unknown },
+  ) => {
     const q = new URLSearchParams({ format: opts.format, embeddings: opts.embeddings ? "1" : "0" });
+    if (opts.ids?.length) q.set("ids", JSON.stringify(opts.ids));
     if (opts.where) q.set("where", JSON.stringify(opts.where));
     if (opts.whereDocument) q.set("whereDocument", JSON.stringify(opts.whereDocument));
     return `/api${col(cid, db, name)}/export?${q}`;
@@ -109,14 +130,23 @@ export const api = {
         "/embedding-profiles/test",
         input,
       ),
+    ollamaModels: (baseUrl?: string) =>
+      request<{ models: OllamaModelInfo[] }>("POST", "/embedding-profiles/ollama-models", { baseUrl }),
   },
   settings: {
     get: () => request<AppSettings>("GET", "/settings"),
     save: (s: AppSettings) => request<AppSettings>("PUT", "/settings", s),
+    localModel: () => request<LocalModelStatus>("GET", "/settings/local-model"),
+    downloadLocalModel: () => request<LocalModelStatus & { dimension: number; latencyMs: number }>("POST", "/settings/local-model/download"),
+    clearLocalModel: () => request<LocalModelStatus>("DELETE", "/settings/local-model"),
+    exportConfig: () => request<ExportedConfig>("GET", "/settings/export-config"),
+    importConfig: (data: unknown) => request<ImportConfigResult>("POST", "/settings/import-config", data),
   },
   migrations: {
     list: () => request<MigrationJob[]>("GET", "/migrations"),
     start: (input: MigrationInput) => request<MigrationJob>("POST", "/migrations", input),
+    startDatabase: (input: DatabaseMigrationInput) => request<MigrationJob[]>("POST", "/migrations/database", input),
+    clearHistory: () => request<void>("DELETE", "/migrations/history"),
     cancel: (id: string) => request<void>("POST", `/migrations/${enc(id)}/cancel`),
     events: (id: string) => new EventSource(`/api/migrations/${enc(id)}/events`),
   },

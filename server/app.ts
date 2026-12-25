@@ -25,7 +25,7 @@ const collectionRef = z.object({
 
 export function createApp(store = new ConfigStore()) {
   const pool = new ConnectionPool(store);
-  const deps: Deps = { store, pool, migrations: new MigrationManager(pool) };
+  const deps: Deps = { store, pool, migrations: new MigrationManager(pool, store) };
   const app = new Hono();
 
   app.onError((err, c) => {
@@ -53,11 +53,31 @@ export function createApp(store = new ConfigStore()) {
         source: collectionRef,
         target: collectionRef,
         mode: z.enum(["create", "append"]),
+        reembedProfileId: z.string().optional(),
         batchSize: z.number().int().min(1).max(1000).optional(),
       })
       .parse(await c.req.json());
     assertWritable(store, input.target.connectionId);
     return c.json(deps.migrations.start(input), 201);
+  });
+  api.post("/migrations/database", async (c) => {
+    const dbRef = z.object({ connectionId: z.string().min(1), database: z.string().min(1) });
+    const input = z
+      .object({
+        source: dbRef,
+        target: dbRef,
+        collections: z.array(z.string().trim().min(3)).min(1, "请至少选择一个集合"),
+        mode: z.enum(["create", "append"]),
+        reembedProfileId: z.string().optional(),
+        batchSize: z.number().int().min(1).max(1000).optional(),
+      })
+      .parse(await c.req.json());
+    assertWritable(store, input.target.connectionId);
+    return c.json(deps.migrations.startBatch(input), 201);
+  });
+  api.delete("/migrations/history", (c) => {
+    deps.migrations.clearHistory();
+    return c.body(null, 204);
   });
   api.post("/migrations/:id/cancel", (c) => {
     deps.migrations.cancel(c.req.param("id"));

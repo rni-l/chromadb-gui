@@ -45,8 +45,10 @@ const emptyConfig = (): AppConfig => ({
 export class ConfigStore {
   private cfg: AppConfig;
   private file: string;
+  readonly dir: string;
 
   constructor(dir = appHome()) {
+    this.dir = dir;
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     this.file = join(dir, "config.json");
     this.cfg = existsSync(this.file) ? { ...emptyConfig(), ...JSON.parse(readFileSync(this.file, "utf8")) } : emptyConfig();

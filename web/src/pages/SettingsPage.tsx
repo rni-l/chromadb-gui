@@ -1,35 +1,58 @@
-import type { EmbeddingProfileInput, EmbeddingProfilePublic, EmbeddingProviderType } from "@shared/types";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Cpu, Pencil, Plus, Trash2, Zap } from "lucide-react";
+import type { EmbeddingProfileInput, EmbeddingProfilePublic, EmbeddingProviderType, OllamaModelInfo } from "@shared/types";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { CheckCircle2, ChevronRight, Cpu, Download, FileUp, HardDrive, Pencil, Plus, RefreshCw, Trash2, Zap } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { confirm } from "@/components/confirm";
+import { JsonEditor } from "@/components/JsonEditor";
 import { Badge, Button, Dialog, ErrorBox, Field, Input, Select } from "@/components/ui";
 import { PageHeader } from "@/layout/AppShell";
 import { api } from "@/lib/api";
 import { keys, useProfiles, useSettings } from "@/lib/queries";
-import { cn } from "@/lib/utils";
+import { cn, parseJsonObject } from "@/lib/utils";
 
 interface Preset {
   label: string;
   type: EmbeddingProviderType;
   baseUrl: string;
   model: string;
-  needsKey: boolean;
+  apiVersion?: string;
 }
 
 const PRESETS: Preset[] = [
-  { label: "OpenAI", type: "openai", baseUrl: "https://api.openai.com/v1", model: "text-embedding-3-small", needsKey: true },
-  { label: "Ollama", type: "ollama", baseUrl: "http://localhost:11434", model: "nomic-embed-text", needsKey: false },
-  { label: "Jina", type: "openai", baseUrl: "https://api.jina.ai/v1", model: "jina-embeddings-v3", needsKey: true },
-  { label: "Mistral", type: "openai", baseUrl: "https://api.mistral.ai/v1", model: "mistral-embed", needsKey: true },
-  { label: "Voyage AI", type: "openai", baseUrl: "https://api.voyageai.com/v1", model: "voyage-3.5", needsKey: true },
-  { label: "硅基流动", type: "openai", baseUrl: "https://api.siliconflow.cn/v1", model: "BAAI/bge-m3", needsKey: true },
-  { label: "阿里云百炼", type: "openai", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "text-embedding-v4", needsKey: true },
-  { label: "智谱", type: "openai", baseUrl: "https://open.bigmodel.cn/api/paas/v4", model: "embedding-3", needsKey: true },
+  { label: "OpenAI", type: "openai", baseUrl: "https://api.openai.com/v1", model: "text-embedding-3-small" },
+  { label: "Ollama", type: "ollama", baseUrl: "http://localhost:11434", model: "nomic-embed-text" },
+  { label: "Gemini", type: "gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-embedding-001" },
+  { label: "Cohere", type: "cohere", baseUrl: "https://api.cohere.com/v2", model: "embed-multilingual-v3.0" },
+  { label: "Azure OpenAI", type: "azure-openai", baseUrl: "https://<resource>.openai.azure.com", model: "text-embedding-3-small", apiVersion: "2024-02-01" },
+  { label: "Jina", type: "openai", baseUrl: "https://api.jina.ai/v1", model: "jina-embeddings-v3" },
+  { label: "Mistral", type: "openai", baseUrl: "https://api.mistral.ai/v1", model: "mistral-embed" },
+  { label: "Voyage AI", type: "openai", baseUrl: "https://api.voyageai.com/v1", model: "voyage-3.5" },
+  { label: "硅基流动", type: "openai", baseUrl: "https://api.siliconflow.cn/v1", model: "BAAI/bge-m3" },
+  { label: "阿里云百炼", type: "openai", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "text-embedding-v4" },
+  { label: "智谱", type: "openai", baseUrl: "https://open.bigmodel.cn/api/paas/v4", model: "embedding-3" },
 ];
 
-const typeLabel: Record<EmbeddingProviderType, string> = { default: "本地 ONNX", openai: "OpenAI 兼容", ollama: "Ollama" };
+const typeLabel: Record<EmbeddingProviderType, string> = {
+  default: "本地 ONNX",
+  openai: "OpenAI 兼容",
+  ollama: "Ollama",
+  gemini: "Gemini",
+  cohere: "Cohere",
+  "azure-openai": "Azure OpenAI",
+};
+
+function fmtBytes(bytes: number) {
+  if (!bytes) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let i = 0;
+  let v = bytes;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
 
 export function SettingsPage() {
   const { data: profiles } = useProfiles();
@@ -70,7 +93,7 @@ export function SettingsPage() {
                     <div className="mt-0.5 truncate font-mono text-[11px] text-muted">
                       {p.model}
                       {p.baseUrl ? ` · ${p.baseUrl}` : ""}
-                      {p.type === "openai" ? (p.hasApiKey ? " · 🔑 已保存" : " · 无 API Key") : ""}
+                      {p.type !== "default" && p.type !== "ollama" ? (p.hasApiKey ? " · 🔑 已保存" : " · 无 API Key") : ""}
                     </div>
                   </div>
                   {!p.builtin ? (
@@ -96,7 +119,8 @@ export function SettingsPage() {
             </div>
           </section>
 
-          <HfMirror />
+          <LocalModelSection />
+          <ConfigBackupSection />
         </div>
       </div>
       <ProfileDialog open={editing.open} profile={editing.profile} onOpenChange={(open) => setEditing((e) => ({ ...e, open }))} />
@@ -104,24 +128,88 @@ export function SettingsPage() {
   );
 }
 
-function HfMirror() {
+function LocalModelSection() {
   const { data: settings } = useSettings();
   const [value, setValue] = useState("");
   const qc = useQueryClient();
   useEffect(() => setValue(settings?.hfEndpoint ?? ""), [settings]);
+
+  const modelStatus = useQuery({
+    queryKey: ["local-model-status"],
+    queryFn: api.settings.localModel,
+  });
+
   const save = useMutation({
     mutationFn: (hfEndpoint: string) => api.settings.save({ hfEndpoint }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: keys.settings });
-      toast.success("已保存");
+      toast.success("已保存下载源");
     },
   });
+
+  const warmup = useMutation({
+    mutationFn: api.settings.downloadLocalModel,
+    onSuccess: (r) => {
+      qc.invalidateQueries({ queryKey: ["local-model-status"] });
+      toast.success(`本地模型已就绪（${r.dimension} 维 · ${r.latencyMs}ms）`);
+    },
+    onError: (e) => toast.error((e as Error).message),
+  });
+
+  const clear = useMutation({
+    mutationFn: api.settings.clearLocalModel,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["local-model-status"] });
+      toast.success("已清理本地模型缓存");
+    },
+    onError: (e) => toast.error((e as Error).message),
+  });
+
   return (
-    <section>
-      <h2 className="text-[15px] font-semibold">本地模型下载源</h2>
-      <p className="mt-0.5 mb-3 text-xs text-muted">
-        内置的 all-MiniLM-L6-v2（约 90MB）首次使用时从 HuggingFace 下载，缓存在 ~/.chromadb-gui/models。国内网络建议使用镜像。
-      </p>
+    <section className="space-y-3">
+      <div>
+        <h2 className="text-[15px] font-semibold">内置本地模型 (all-MiniLM-L6-v2)</h2>
+        <p className="mt-0.5 text-xs text-muted">
+          约 90MB，首次使用时从 HuggingFace 下载并缓存在本机。国内网络建议配置镜像。
+        </p>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-panel px-4 py-3">
+        <div className="flex items-center gap-2.5 text-xs">
+          <HardDrive className="size-4 text-subtle" />
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="font-medium">缓存状态</span>
+              {modelStatus.data?.cached ? (
+                <Badge tone="success">已缓存 · {fmtBytes(modelStatus.data.sizeBytes)}</Badge>
+              ) : (
+                <Badge tone="neutral">未下载</Badge>
+              )}
+            </div>
+            {modelStatus.data?.path ? <div className="mt-0.5 font-mono text-[11px] text-subtle">{modelStatus.data.path}</div> : null}
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" onClick={() => warmup.mutate()} loading={warmup.isPending}>
+            <Download /> {modelStatus.data?.cached ? "校验模型" : "立即预下载"}
+          </Button>
+          {modelStatus.data?.cached ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-danger hover:text-danger"
+              loading={clear.isPending}
+              onClick={async () => {
+                if (await confirm({ title: "清理本地模型缓存？", body: "下次使用内置模型时需要重新下载。", danger: true, confirmText: "清理" }))
+                  clear.mutate();
+              }}
+            >
+              <Trash2 /> 清理缓存
+            </Button>
+          ) : null}
+        </div>
+      </div>
+
       <div className="flex gap-2">
         <Input value={value} onChange={(e) => setValue(e.target.value)} placeholder="https://huggingface.co（默认）" className="font-mono text-xs" />
         <Button variant="outline" onClick={() => setValue("https://hf-mirror.com")}>
@@ -135,17 +223,85 @@ function HfMirror() {
   );
 }
 
-const blank = (): EmbeddingProfileInput => ({ name: "", type: "openai", model: "", baseUrl: "", apiKey: "" });
+function ConfigBackupSection() {
+  const qc = useQueryClient();
+
+  const doExport = async () => {
+    try {
+      const cfg = await api.settings.exportConfig();
+      const blob = new Blob([JSON.stringify(cfg, null, 2)], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `chromadb-gui-config-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast.success("已导出脱敏配置（不含密码与 API Key）");
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+  };
+
+  const doImport = async (file: File) => {
+    try {
+      const data = JSON.parse(await file.text());
+      const res = await api.settings.importConfig(data);
+      qc.invalidateQueries({ queryKey: keys.connections });
+      qc.invalidateQueries({ queryKey: keys.profiles });
+      qc.invalidateQueries({ queryKey: keys.settings });
+      toast.success(`导入完成：新增 ${res.importedConnections} 个连接、${res.importedProfiles} 个 Embedding 配置（跳过 ${res.skipped} 个重复项）`);
+    } catch (e) {
+      toast.error(`导入失败：${(e as Error).message}`);
+    }
+  };
+
+  return (
+    <section>
+      <h2 className="text-[15px] font-semibold">配置备份与迁移</h2>
+      <p className="mt-0.5 mb-3 text-xs text-muted">
+        导出连接与 Embedding 配置用于换机迁移。为保证安全，导出文件严格脱敏，不包含连接凭据和 API Key。
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="outline" onClick={doExport}>
+          <Download /> 导出配置 (JSON)
+        </Button>
+        <label className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md border border-border bg-panel px-3 text-[13px] font-medium text-fg hover:bg-hover">
+          <FileUp className="size-3.5" />
+          导入配置 (JSON)
+          <input
+            type="file"
+            accept=".json"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) doImport(f);
+              e.target.value = "";
+            }}
+          />
+        </label>
+      </div>
+    </section>
+  );
+}
+
+const blank = (): EmbeddingProfileInput => ({ name: "", type: "openai", model: "", baseUrl: "", apiKey: "", apiVersion: "" });
 
 function ProfileDialog({ open, onOpenChange, profile }: { open: boolean; onOpenChange: (o: boolean) => void; profile?: EmbeddingProfilePublic }) {
   const [form, setForm] = useState<EmbeddingProfileInput>(blank);
+  const [headersJson, setHeadersJson] = useState("");
+  const [showHeaders, setShowHeaders] = useState(false);
+  const [ollamaModels, setOllamaModels] = useState<OllamaModelInfo[]>([]);
   const [result, setResult] = useState<Awaited<ReturnType<typeof api.profiles.test>> | null>(null);
   const qc = useQueryClient();
 
   useEffect(() => {
     if (!open) return;
     setResult(null);
+    setOllamaModels([]);
     setForm(profile ? { ...profile, apiKey: "" } : blank());
+    const hasHeaders = Boolean(profile?.headers && Object.keys(profile.headers).length);
+    setHeadersJson(hasHeaders ? JSON.stringify(profile!.headers, null, 2) : "");
+    setShowHeaders(hasHeaders);
   }, [open, profile]);
 
   const set = <K extends keyof EmbeddingProfileInput>(k: K, v: EmbeddingProfileInput[K]) => {
@@ -153,13 +309,39 @@ function ProfileDialog({ open, onOpenChange, profile }: { open: boolean; onOpenC
     setResult(null);
   };
   const applyPreset = (p: Preset) => {
-    setForm((f) => ({ ...f, type: p.type, baseUrl: p.baseUrl, model: p.model, name: f.name || `${p.label} ${p.model}` }));
+    setForm((f) => ({
+      ...f,
+      type: p.type,
+      baseUrl: p.baseUrl,
+      model: p.model,
+      apiVersion: p.apiVersion ?? "",
+      name: f.name || `${p.label} ${p.model}`,
+    }));
     setResult(null);
   };
-  const payload = (): EmbeddingProfileInput => ({
-    ...form,
-    name: form.name.trim() || `${form.model}`,
-    dimensions: form.dimensions || undefined,
+  const payload = (): EmbeddingProfileInput => {
+    const parsedHeaders = parseJsonObject(headersJson, "自定义 Headers");
+    let headers: Record<string, string> | undefined;
+    if (parsedHeaders && Object.keys(parsedHeaders).length) {
+      headers = Object.fromEntries(Object.entries(parsedHeaders).map(([k, v]) => [k, String(v)]));
+    }
+    return {
+      ...form,
+      name: form.name.trim() || `${form.model}`,
+      dimensions: form.dimensions || undefined,
+      apiVersion: form.apiVersion?.trim() || undefined,
+      headers,
+    };
+  };
+
+  const fetchOllama = useMutation({
+    mutationFn: () => api.profiles.ollamaModels(form.baseUrl),
+    onSuccess: (r) => {
+      setOllamaModels(r.models);
+      if (!r.models.length) toast.info("Ollama 未发现已拉取的模型");
+      else if (!form.model) set("model", r.models[0].name);
+    },
+    onError: (e) => toast.error((e as Error).message),
   });
 
   const test = useMutation({ mutationFn: () => api.profiles.test(payload()), onSuccess: setResult });
@@ -172,6 +354,26 @@ function ProfileDialog({ open, onOpenChange, profile }: { open: boolean; onOpenC
       toast.success("已保存");
     },
   });
+
+  const needsKey = form.type !== "ollama" && form.type !== "default";
+  const supportsDims = form.type === "openai" || form.type === "gemini" || form.type === "cohere" || form.type === "azure-openai";
+
+  const baseLabel: Record<EmbeddingProviderType, string> = {
+    default: "Base URL",
+    openai: "Base URL",
+    ollama: "Ollama 地址",
+    gemini: "Gemini API Base URL（可选）",
+    cohere: "Cohere API Base URL（可选）",
+    "azure-openai": "Azure OpenAI Endpoint",
+  };
+  const basePlaceholder: Record<EmbeddingProviderType, string> = {
+    default: "",
+    openai: "https://api.openai.com/v1",
+    ollama: "http://localhost:11434",
+    gemini: "https://generativelanguage.googleapis.com/v1beta",
+    cohere: "https://api.cohere.com/v2",
+    "azure-openai": "https://<resource>.openai.azure.com",
+  };
 
   return (
     <Dialog
@@ -201,6 +403,7 @@ function ProfileDialog({ open, onOpenChange, profile }: { open: boolean; onOpenC
               {PRESETS.map((p) => (
                 <button
                   key={p.label}
+                  type="button"
                   onClick={() => applyPreset(p)}
                   className={cn(
                     "h-7 rounded-md border border-border px-2.5 text-xs hover:border-accent hover:text-accent-text",
@@ -218,26 +421,51 @@ function ProfileDialog({ open, onOpenChange, profile }: { open: boolean; onOpenC
             <Select value={form.type} onChange={(e) => set("type", e.target.value as EmbeddingProviderType)}>
               <option value="openai">OpenAI / 兼容接口</option>
               <option value="ollama">Ollama</option>
+              <option value="gemini">Google Gemini</option>
+              <option value="cohere">Cohere</option>
+              <option value="azure-openai">Azure OpenAI</option>
             </Select>
           </Field>
           <Field label="名称">
             <Input value={form.name} onChange={(e) => set("name", e.target.value)} placeholder={form.model || "我的 embedding"} />
           </Field>
         </div>
-        <Field label={form.type === "ollama" ? "Ollama 地址" : "Base URL"} hint={form.type === "openai" ? "以 /v1 结尾的 OpenAI 兼容地址，请求 {base}/embeddings" : undefined}>
-          <Input value={form.baseUrl ?? ""} onChange={(e) => set("baseUrl", e.target.value)} className="font-mono text-xs" placeholder={form.type === "ollama" ? "http://localhost:11434" : "https://api.openai.com/v1"} />
+        <Field label={baseLabel[form.type]} hint={form.type === "openai" ? "以 /v1 结尾的 OpenAI 兼容地址，请求 {base}/embeddings" : undefined}>
+          <Input value={form.baseUrl ?? ""} onChange={(e) => set("baseUrl", e.target.value)} className="font-mono text-xs" placeholder={basePlaceholder[form.type]} />
         </Field>
-        <div className="grid grid-cols-[1fr_120px] gap-3">
-          <Field label="模型" hint="需与集合写入时用的模型一致，自动匹配也靠它">
-            <Input value={form.model ?? ""} onChange={(e) => set("model", e.target.value)} className="font-mono text-xs" />
+        <div className={cn("grid gap-3", supportsDims ? "grid-cols-[1fr_120px]" : "grid-cols-1")}>
+          <Field label={form.type === "azure-openai" ? "Deployment 名称" : "模型"} hint="需与集合写入时用的模型一致，自动匹配也靠它">
+            <div className="flex gap-2">
+              <Input value={form.model ?? ""} onChange={(e) => set("model", e.target.value)} className="font-mono text-xs" />
+              {form.type === "ollama" ? (
+                <Button type="button" variant="outline" onClick={() => fetchOllama.mutate()} loading={fetchOllama.isPending}>
+                  <RefreshCw /> 拉取模型
+                </Button>
+              ) : null}
+            </div>
+            {form.type === "ollama" && ollamaModels.length ? (
+              <Select value={form.model ?? ""} onChange={(e) => set("model", e.target.value)} className="mt-1.5 font-mono text-xs">
+                {ollamaModels.map((m) => (
+                  <option key={m.name} value={m.name}>
+                    {m.name}
+                    {m.size ? ` (${fmtBytes(m.size)})` : ""}
+                  </option>
+                ))}
+              </Select>
+            ) : null}
           </Field>
-          {form.type === "openai" ? (
+          {supportsDims ? (
             <Field label="维度（可选）" hint="仅支持的模型">
               <Input type="number" value={form.dimensions ?? ""} onChange={(e) => set("dimensions", e.target.value ? Number(e.target.value) : undefined)} />
             </Field>
           ) : null}
         </div>
-        {form.type === "openai" ? (
+        {form.type === "azure-openai" ? (
+          <Field label="API Version" hint="例如 2024-02-01">
+            <Input value={form.apiVersion ?? ""} onChange={(e) => set("apiVersion", e.target.value)} placeholder="2024-02-01" className="font-mono text-xs" />
+          </Field>
+        ) : null}
+        {needsKey ? (
           <Field label="API Key">
             <Input
               type="password"
@@ -248,6 +476,17 @@ function ProfileDialog({ open, onOpenChange, profile }: { open: boolean; onOpenC
             />
           </Field>
         ) : null}
+
+        <button type="button" onClick={() => setShowHeaders(!showHeaders)} className="flex items-center gap-1 text-xs font-medium text-muted hover:text-fg">
+          <ChevronRight className={cn("size-3.5 transition-transform", showHeaders && "rotate-90")} />
+          自定义 HTTP Headers（可选）
+        </button>
+        {showHeaders ? (
+          <Field label="请求头（JSON 对象）" hint="适用于需要额外鉴权头的企业代理/网关">
+            <JsonEditor value={headersJson} onChange={setHeadersJson} minHeight="64px" placeholder='{ "X-Org-Id": "team-a" }' />
+          </Field>
+        ) : null}
+
         {result?.ok ? (
           <div className="flex items-start gap-2 rounded-md bg-success-soft px-3 py-2 text-xs text-success">
             <CheckCircle2 className="mt-0.5 size-3.5 shrink-0" />

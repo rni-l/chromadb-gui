@@ -9,7 +9,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { CollectionDetail, GetRecordsResult, MigrationJob, SearchResult } from "../shared/types.ts";
+import type { CollectionDetail, CollectionSchema, ExportedConfig, GetRecordsResult, ImportConfigResult, LocalModelStatus, MigrationJob, SearchResult } from "../shared/types.ts";
 import { createApp } from "./app.ts";
 import { ConfigStore } from "./config-store.ts";
 
@@ -244,5 +244,132 @@ describe.skipIf(!reachable)("API against Chroma", () => {
     const res = await call<{ error: string }>("POST", col(), { name: "x" });
     expect(res.status).toBe(400);
     expect(res.data.error).toMatch(/3/);
+  });
+
+  it("computes collection metadata schema", async () => {
+    const { status, data } = await call<CollectionSchema>("GET", `${col("docs")}/schema?sample=100`);
+    expect(status).toBe(200);
+    expect(data.sampled).toBe(3);
+    expect(data.total).toBe(3);
+    const kind = data.fields.find((f) => f.key === "kind")!;
+    expect(kind.count).toBe(3);
+    expect(kind.coverage).toBeCloseTo(1);
+    expect(kind.types).toContain("string");
+  });
+
+  it("exports filtered by ids", async () => {
+    const ids = encodeURIComponent(JSON.stringify(["a", "c"]));
+    const res = await app.request(`/api${col("docs")}/export?format=jsonl&ids=${ids}`);
+    const lines = (await res.text()).trim().split("\n").map((l) => JSON.parse(l));
+    expect(lines.map((l) => l.id).sort()).toEqual(["a", "c"]);
+  });
+
+  it("batch-updates metadata without changing vectors and truncates collection", async () => {
+    const before = (await call<GetRecordsResult>("POST", `${col("docs")}/records/get`, { ids: ["b"], includeEmbeddings: true })).data.rows[0];
+    const batch = await call<{ updated: number }>("POST", `${col("docs")}/records/batch-metadata`, {
+      where: { kind: "vehicle" },
+      set: { batchTag: "v1" },
+      unset: ["n"],
+    });
+    expect(batch.status).toBe(200);
+    expect(batch.data.updated).toBe(1);
+    const after = (await call<GetRecordsResult>("POST", `${col("docs")}/records/get`, { ids: ["b"], includeEmbeddings: true })).data.rows[0];
+    expect(after.metadata).toEqual({ kind: "vehicle", batchTag: "v1" });
+    expect(after.embedding).toEqual(before.embedding);
+
+    // Copy to a scratch collection and truncate it
+    await call("POST", col(), { name: "to_truncate", space: "cosine" });
+    await call("POST", `${col("to_truncate")}/records/write`, {
+      mode: "add",
+      records: [
+        { id: "t1", embedding: [1, 0, 0] },
+        { id: "t2", embedding: [0, 1, 0] },
+      ],
+    });
+    const trunc = await call<{ deleted: number }>("POST", `${col("to_truncate")}/records/truncate`);
+    expect(trunc.status).toBe(200);
+    expect(trunc.data.deleted).toBe(2);
+    expect((await call<CollectionDetail>("GET", col("to_truncate"))).data.count).toBe(0);
+    await call("DELETE", col("to_truncate"));
+  });
+
+  it("re-embeds a collection during migration", async () => {
+    const profile2 = (await call<{ id: string }>("POST", "/embedding-profiles", {
+      name: "fake-v2",
+      type: "openai",
+      model: "fake-embed-64-v2",
+      baseUrl: (await call<Array<{ name: string; baseUrl?: string }>>("GET", "/embedding-profiles")).data.find((p) => p.name === "fake")!.baseUrl,
+      apiKey: "sk-test-2",
+    })).data;
+
+    const start = await call<MigrationJob>("POST", "/migrations", {
+      source: { connectionId: cid, database: db, collection: "docs" },
+      target: { connectionId: cid, database: db, collection: "docs_reembed" },
+      mode: "create",
+      reembedProfileId: profile2.id,
+      batchSize: 2,
+    });
+    expect(start.status).toBe(201);
+    expect(start.data.method).toBe("reembed");
+    let job = start.data;
+    for (let i = 0; i < 50 && job.state === "running"; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      job = (await call<MigrationJob[]>("GET", "/migrations")).data.find((j) => j.id === job.id)!;
+    }
+    expect(job.state).toBe("done");
+    expect(job.copied).toBe(3);
+
+    const target = await call<CollectionDetail>("GET", col("docs_reembed"));
+    expect(target.data.count).toBe(3);
+    expect(target.data.embedding.profileId).toBe(profile2.id);
+    await call("DELETE", col("docs_reembed"));
+  });
+});
+
+describe("Config export/import and local model status", () => {
+  it("exports masked config and imports without duplicates", async () => {
+    const dir1 = mkdtempSync(join(tmpdir(), "chromadb-gui-cfg1-"));
+    const dir2 = mkdtempSync(join(tmpdir(), "chromadb-gui-cfg2-"));
+    const app1 = createApp(new ConfigStore(dir1)).app;
+    const app2 = createApp(new ConfigStore(dir2)).app;
+
+    await app1.request("/api/connections", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "prod", url: "http://localhost:8010", authType: "bearer", credentials: "secret-token", readOnly: true }),
+    });
+    await app1.request("/api/embedding-profiles", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "gem", type: "gemini", model: "gemini-embedding-001", apiKey: "gem-secret" }),
+    });
+
+    const exported = (await (await app1.request("/api/settings/export-config")).json()) as ExportedConfig;
+    expect(exported.connections).toHaveLength(1);
+    expect((exported.connections[0] as unknown as Record<string, unknown>).credentials).toBeUndefined();
+    expect(exported.embeddingProfiles).toHaveLength(1);
+    expect((exported.embeddingProfiles[0] as unknown as Record<string, unknown>).apiKey).toBeUndefined();
+
+    const imp1 = (await (
+      await app2.request("/api/settings/import-config", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(exported),
+      })
+    ).json()) as ImportConfigResult;
+    expect(imp1).toEqual({ importedConnections: 1, importedProfiles: 1, skipped: 0 });
+
+    const imp2 = (await (
+      await app2.request("/api/settings/import-config", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(exported),
+      })
+    ).json()) as ImportConfigResult;
+    expect(imp2).toEqual({ importedConnections: 0, importedProfiles: 0, skipped: 2 });
+
+    const lm = (await (await app2.request("/api/settings/local-model")).json()) as LocalModelStatus;
+    expect(lm.cached).toBe(false);
+    expect(lm.sizeBytes).toBe(0);
   });
 });

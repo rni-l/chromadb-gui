@@ -128,9 +128,34 @@ export interface WriteRecordsInput {
     document?: string | null;
     metadata?: Metadata | null;
     embedding?: number[] | null;
+    uri?: string | null;
   }>;
   /** Compute embeddings for records that have a document but no embedding. */
   embedMissing?: boolean;
+}
+
+export interface BatchMetadataInput {
+  ids?: string[];
+  where?: Record<string, unknown> | null;
+  whereDocument?: Record<string, unknown> | null;
+  set?: Metadata;
+  unset?: string[];
+}
+
+export interface MetadataFieldStat {
+  key: string;
+  count: number;
+  coverage: number;
+  types: Array<"string" | "number" | "boolean" | "array" | "null">;
+  topValues?: Array<{ value: string | number | boolean; count: number }>;
+  min?: number;
+  max?: number;
+}
+
+export interface CollectionSchema {
+  sampled: number;
+  total: number;
+  fields: MetadataFieldStat[];
 }
 
 export interface DeleteRecordsInput {
@@ -166,6 +191,7 @@ export interface SearchResult {
 export interface ProjectionInput {
   limit?: number;
   where?: Record<string, unknown> | null;
+  whereDocument?: Record<string, unknown> | null;
   components?: number;
 }
 
@@ -176,6 +202,11 @@ export interface ProjectionResult {
   /** Row-major PCA scores, `components` values per row. */
   scores: number[][];
   explainedVariance: number[];
+  /** Mean vector and first 2 principal axes so the client can project query vectors onto PCA 2D. */
+  pcaBasis?: {
+    mean: number[];
+    components: number[][];
+  };
   dimension: number;
   total: number;
   sampled: number;
@@ -183,17 +214,46 @@ export interface ProjectionResult {
 
 // ---- Embedding profiles -------------------------------------------------
 
-export type EmbeddingProviderType = "default" | "openai" | "ollama";
+export type EmbeddingProviderType = "default" | "openai" | "ollama" | "gemini" | "cohere" | "azure-openai";
 
 export interface EmbeddingProfile {
   id: string;
   name: string;
   type: EmbeddingProviderType;
   model?: string;
-  /** OpenAI-compatible base URL (…/v1) or Ollama URL. */
+  /** OpenAI-compatible base URL (…/v1), Ollama URL, Azure endpoint, or custom provider base URL. */
   baseUrl?: string;
   apiKey?: string;
   dimensions?: number;
+  /** Azure OpenAI api-version query parameter, e.g. 2024-02-01. */
+  apiVersion?: string;
+  /** Optional extra HTTP headers (useful for corporate gateways / proxies). */
+  headers?: Record<string, string>;
+}
+
+export interface OllamaModelInfo {
+  name: string;
+  size?: number;
+}
+
+export interface LocalModelStatus {
+  cached: boolean;
+  sizeBytes: number;
+  path: string;
+}
+
+export interface ExportedConfig {
+  version: 1;
+  exportedAt: string;
+  connections: ConnectionPublic[];
+  embeddingProfiles: EmbeddingProfilePublic[];
+  settings: AppSettings;
+}
+
+export interface ImportConfigResult {
+  importedConnections: number;
+  importedProfiles: number;
+  skipped: number;
 }
 
 export interface EmbeddingProfilePublic extends Omit<EmbeddingProfile, "apiKey"> {
@@ -231,6 +291,17 @@ export interface MigrationInput {
   target: CollectionRef;
   /** create: target must not exist; append: upsert into existing (or create). */
   mode: "create" | "append";
+  /** If set, recompute vectors from documents with this profile instead of copying stored vectors. */
+  reembedProfileId?: string;
+  batchSize?: number;
+}
+
+export interface DatabaseMigrationInput {
+  source: { connectionId: string; database: string };
+  target: { connectionId: string; database: string };
+  collections: string[];
+  mode: "create" | "append";
+  reembedProfileId?: string;
   batchSize?: number;
 }
 
@@ -242,7 +313,7 @@ export interface MigrationJob {
   state: MigrationState;
   copied: number;
   total: number;
-  method: "fork" | "copy";
+  method: "fork" | "copy" | "reembed";
   startedAt: number;
   finishedAt?: number;
   error?: string;

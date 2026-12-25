@@ -1,6 +1,6 @@
 import type { CollectionDetail, Metadata } from "@shared/types";
 import { useMutation } from "@tanstack/react-query";
-import { Copy, Trash2 } from "lucide-react";
+import { Copy, Eraser, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
@@ -59,6 +59,15 @@ export function SettingsTab({ ctx, detail, onCopy }: { ctx: CollectionCtx; detai
       toast.success(`集合「${col}」已删除`);
       invalidate(cid, db);
       navigate(`/c/${cid}/${encodeURIComponent(db)}`);
+    },
+    onError: (e) => toast.error((e as Error).message),
+  });
+
+  const truncate = useMutation({
+    mutationFn: () => api.records.truncate(cid, db, col),
+    onSuccess: (r) => {
+      toast.success(`已清空集合（共删除 ${r.deleted.toLocaleString()} 条记录）`);
+      invalidate(cid, db, col);
     },
     onError: (e) => toast.error((e as Error).message),
   });
@@ -188,6 +197,29 @@ export function SettingsTab({ ctx, detail, onCopy }: { ctx: CollectionCtx; detai
           <div className="text-xs text-muted">复制到新集合、其它数据库或其它连接，保留原有向量，不重新计算。</div>
           <Button variant="outline" onClick={onCopy}>
             <Copy /> 复制 / 迁移
+          </Button>
+        </div>
+        <div className="flex items-center justify-between gap-4 border-t border-border pt-4">
+          <div className="text-xs text-muted">清空集合内的全部 {detail.count.toLocaleString()} 条记录，保留集合配置与 Embedding 绑定。</div>
+          <Button
+            variant="outline"
+            className="text-danger hover:text-danger"
+            disabled={readOnly || detail.count === 0}
+            loading={truncate.isPending}
+            onClick={async () => {
+              if (
+                await confirm({
+                  title: `清空集合「${col}」中的所有记录？`,
+                  body: "将删除集合内的全部数据，但保留集合本身的配置与 Embedding 绑定。",
+                  danger: true,
+                  confirmText: "清空记录",
+                  typeToConfirm: col,
+                })
+              )
+                truncate.mutate();
+            }}
+          >
+            <Eraser /> 清空记录
           </Button>
         </div>
         <div className="flex items-center justify-between gap-4 border-t border-border pt-4">

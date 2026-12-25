@@ -11,6 +11,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Search,
   Settings,
   Sun,
   Trash2,
@@ -20,12 +21,12 @@ import { Link, NavLink, useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
 import { ConnectionDialog } from "@/components/ConnectionDialog";
 import { confirm } from "@/components/confirm";
-import { Button, Menu, MenuItem, MenuSeparator, Spinner, Tip } from "@/components/ui";
+import { Button, Kbd, Menu, MenuItem, MenuSeparator, Spinner, Tip } from "@/components/ui";
 import { api } from "@/lib/api";
 import { keys, useCollections, useConnections, useDatabases } from "@/lib/queries";
 import { cn, fmtNum } from "@/lib/utils";
 
-export function Sidebar() {
+export function Sidebar({ onOpenCommand }: { onOpenCommand?: () => void }) {
   const { data: connections, isLoading } = useConnections();
   const [dialog, setDialog] = useState<{ open: boolean; editing?: ConnectionPublic }>({ open: false });
 
@@ -35,6 +36,20 @@ export function Sidebar() {
         <Logo />
         <span className="text-[14px] font-semibold tracking-tight">Chroma GUI</span>
       </Link>
+
+      {onOpenCommand ? (
+        <div className="px-3 pb-2">
+          <button
+            type="button"
+            onClick={onOpenCommand}
+            className="flex h-7 w-full items-center gap-2 rounded-md border border-border bg-panel px-2.5 text-xs text-subtle transition-colors hover:border-border-strong hover:text-muted"
+          >
+            <Search className="size-3.5" />
+            <span className="flex-1 text-left">快速跳转…</span>
+            <Kbd>⌘K</Kbd>
+          </button>
+        </div>
+      ) : null}
 
       <div className="flex items-center justify-between px-4 pt-2 pb-1">
         <span className="text-[11px] font-semibold tracking-wider text-subtle uppercase">连接</span>

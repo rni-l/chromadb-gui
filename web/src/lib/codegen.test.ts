@@ -29,4 +29,11 @@ describe("generateCode", () => {
     expect(code).toContain(`"query_embeddings":[[0.5,1]]`);
     expect(code).toContain(`it'\\''s`);
   });
+
+  it("includes ids in get code generation across Python, JS and curl", () => {
+    const op = { kind: "get" as const, ids: ["doc-1", "doc-2"], limit: 50, offset: 0 };
+    expect(generateCode("python", local, op)).toContain('collection.get(ids=["doc-1", "doc-2"], limit=50, offset=0)');
+    expect(generateCode("js", local, op)).toContain('collection.get({ ids: ["doc-1","doc-2"], limit: 50, offset: 0 })');
+    expect(generateCode("curl", local, op)).toContain('"ids":["doc-1","doc-2"]');
+  });
 });

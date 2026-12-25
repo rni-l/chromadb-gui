@@ -1,7 +1,7 @@
 // Per-collection search history in localStorage: a per-browser convenience, so every
 // read and write tolerates storage being unavailable.
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { Filters } from "@/components/FilterBar";
 
 export type SearchMode = "text" | "record" | "vector";
@@ -42,6 +42,10 @@ function load(key: string): HistoryEntry[] {
 export function useSearchHistory(cid: string, db: string, col: string) {
   const key = `search-history:${cid}/${db}/${col}`;
   const [entries, setEntries] = useState<HistoryEntry[]>(() => load(key));
+
+  useEffect(() => {
+    setEntries(load(key));
+  }, [key]);
 
   const update = useCallback(
     (fn: (prev: HistoryEntry[]) => HistoryEntry[]) =>

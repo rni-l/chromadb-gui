@@ -73,6 +73,31 @@ export function connectionRoutes({ store, pool }: Deps) {
     return c.json(dbs);
   });
 
+  r.post("/:id/tenants", async (c) => {
+    const { name } = z.object({ name: z.string().trim().min(3, "Tenant 名至少 3 个字符") }).parse(await c.req.json());
+    const id = c.req.param("id");
+    assertWritable(store, id);
+    const { rest } = await pool.get(id);
+    await rest.createTenant(name);
+    // Create a default_database inside the new tenant so it can be opened immediately.
+    await rest.createDatabase(name, "default_database").catch(() => {});
+    return c.json({ name }, 201);
+  });
+
+  r.put("/:id/tenant", async (c) => {
+    const { tenant } = z.object({ tenant: z.string().trim().optional() }).parse(await c.req.json());
+    const id = c.req.param("id");
+    const conn = store.getConnection(id);
+    if (!conn) throw new HTTPException(404, { message: "连接不存在" });
+    if (tenant) {
+      const { rest } = await pool.get(id);
+      await rest.getTenant(tenant);
+    }
+    pool.invalidate(id);
+    const updated = store.saveConnection({ ...conn, tenant: tenant || undefined });
+    return c.json(updated);
+  });
+
   r.post("/:id/databases", async (c) => {
     const { name } = z.object({ name: z.string().trim().min(1) }).parse(await c.req.json());
     assertWritable(store, c.req.param("id"));

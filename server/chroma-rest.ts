@@ -114,6 +114,16 @@ export class ChromaRest {
     return this.request<{ user_id: string; tenant: string; databases: string[] }>("GET", "/auth/identity");
   }
 
+  // ---- tenants -------------------------------------------------------
+
+  getTenant(name: string) {
+    return this.request<{ name: string }>("GET", `/tenants/${enc(name)}`);
+  }
+
+  createTenant(name: string) {
+    return this.request<unknown>("POST", "/tenants", { name });
+  }
+
   // ---- databases -----------------------------------------------------
 
   listDatabases(tenant: string) {

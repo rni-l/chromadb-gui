@@ -15,12 +15,15 @@ export interface Embedder {
 
 export const DEFAULT_OPENAI_BASE = "https://api.openai.com/v1";
 export const DEFAULT_OLLAMA_URL = "http://localhost:11434";
+export const DEFAULT_GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta";
+export const DEFAULT_COHERE_BASE = "https://api.cohere.com/v2";
+export const DEFAULT_AZURE_API_VERSION = "2024-02-01";
 
 const BATCH = 64;
 
-async function inBatches(texts: string[], fn: (chunk: string[]) => Promise<number[][]>) {
+async function inBatches(texts: string[], fn: (chunk: string[]) => Promise<number[][]>, batchSize = BATCH) {
   const out: number[][] = [];
-  for (let i = 0; i < texts.length; i += BATCH) out.push(...(await fn(texts.slice(i, i + BATCH))));
+  for (let i = 0; i < texts.length; i += batchSize) out.push(...(await fn(texts.slice(i, i + batchSize))));
   return out;
 }
 
@@ -45,15 +48,95 @@ async function postJson<T>(url: string, body: unknown, headers: Record<string, s
 function openAIEmbedder(p: EmbeddingProfile): Embedder {
   const base = (p.baseUrl || DEFAULT_OPENAI_BASE).replace(/\/+$/, "");
   if (!p.model) throw new Error(`Embedding 配置「${p.name}」缺少模型名`);
+  const headers: Record<string, string> = {
+    ...(p.headers ?? {}),
+    ...(p.apiKey ? { authorization: `Bearer ${p.apiKey}` } : {}),
+  };
   return {
     generate: (texts) =>
       inBatches(texts, async (chunk) => {
         const res = await postJson<{ data: { index: number; embedding: number[] }[] }>(
           `${base}/embeddings`,
           { model: p.model, input: chunk, ...(p.dimensions ? { dimensions: p.dimensions } : {}) },
-          p.apiKey ? { authorization: `Bearer ${p.apiKey}` } : {},
+          headers,
         );
         return [...res.data].sort((a, b) => a.index - b.index).map((d) => d.embedding);
+      }),
+  };
+}
+
+function azureOpenAIEmbedder(p: EmbeddingProfile): Embedder {
+  const base = (p.baseUrl || "").replace(/\/+$/, "");
+  if (!base) throw new Error(`Azure OpenAI 配置「${p.name}」缺少 Endpoint 地址`);
+  if (!p.model) throw new Error(`Azure OpenAI 配置「${p.name}」缺少 Deployment 名称`);
+  const version = p.apiVersion?.trim() || DEFAULT_AZURE_API_VERSION;
+  const headers: Record<string, string> = {
+    ...(p.headers ?? {}),
+    ...(p.apiKey ? { "api-key": p.apiKey } : {}),
+  };
+  const url = `${base}/openai/deployments/${encodeURIComponent(p.model)}/embeddings?api-version=${encodeURIComponent(version)}`;
+  return {
+    generate: (texts) =>
+      inBatches(texts, async (chunk) => {
+        const res = await postJson<{ data: { index: number; embedding: number[] }[] }>(
+          url,
+          { input: chunk, ...(p.dimensions ? { dimensions: p.dimensions } : {}) },
+          headers,
+        );
+        return [...res.data].sort((a, b) => a.index - b.index).map((d) => d.embedding);
+      }),
+  };
+}
+
+function geminiEmbedder(p: EmbeddingProfile): Embedder {
+  const base = (p.baseUrl || DEFAULT_GEMINI_BASE).replace(/\/+$/, "");
+  if (!p.model) throw new Error(`Gemini 配置「${p.name}」缺少模型名`);
+  const modelName = p.model.replace(/^models\//, "");
+  const headers: Record<string, string> = {
+    ...(p.headers ?? {}),
+    ...(p.apiKey ? { "x-goog-api-key": p.apiKey } : {}),
+  };
+  return {
+    generate: (texts) =>
+      inBatches(texts, async (chunk) => {
+        const res = await postJson<{ embeddings: Array<{ values: number[] }> }>(
+          `${base}/models/${encodeURIComponent(modelName)}:batchEmbedContents`,
+          {
+            requests: chunk.map((text) => ({
+              model: `models/${modelName}`,
+              content: { parts: [{ text }] },
+              ...(p.dimensions ? { outputDimensionality: p.dimensions } : {}),
+            })),
+          },
+          headers,
+        );
+        return res.embeddings.map((e) => e.values);
+      }),
+  };
+}
+
+function cohereEmbedder(p: EmbeddingProfile): Embedder {
+  const base = (p.baseUrl || DEFAULT_COHERE_BASE).replace(/\/+$/, "");
+  if (!p.model) throw new Error(`Cohere 配置「${p.name}」缺少模型名`);
+  const headers: Record<string, string> = {
+    ...(p.headers ?? {}),
+    ...(p.apiKey ? { authorization: `Bearer ${p.apiKey}` } : {}),
+  };
+  return {
+    generate: (texts) =>
+      inBatches(texts, async (chunk) => {
+        const res = await postJson<{ embeddings: { float?: number[][] } | number[][] }>(
+          `${base}/embed`,
+          {
+            model: p.model,
+            texts: chunk,
+            input_type: "search_document",
+            embedding_types: ["float"],
+            ...(p.dimensions ? { output_dimension: p.dimensions } : {}),
+          },
+          headers,
+        );
+        return Array.isArray(res.embeddings) ? res.embeddings : (res.embeddings.float ?? []);
       }),
   };
 }
@@ -68,7 +151,7 @@ function ollamaEmbedder(p: EmbeddingProfile): Embedder {
   return {
     generate: (texts) =>
       inBatches(texts, async (chunk) => {
-        const res = await postJson<{ embeddings: number[][] }>(`${base}/api/embed`, { model: p.model, input: chunk });
+        const res = await postJson<{ embeddings: number[][] }>(`${base}/api/embed`, { model: p.model, input: chunk }, p.headers ?? {});
         return res.embeddings;
       }),
   };
@@ -77,6 +160,11 @@ function ollamaEmbedder(p: EmbeddingProfile): Embedder {
 // The local ONNX model is expensive to load, so keep one instance per process.
 let defaultEf: Promise<Embedder> | null = null;
 let defaultEfHost: string | undefined;
+
+export function resetDefaultEmbedder() {
+  defaultEf = null;
+  defaultEfHost = undefined;
+}
 
 function defaultEmbedder(settings: AppSettings): Embedder {
   const host = settings.hfEndpoint?.trim() || process.env.HF_ENDPOINT || undefined;
@@ -115,7 +203,22 @@ export function createEmbedder(profile: EmbeddingProfile, settings: AppSettings)
   const key = JSON.stringify(profile);
   let e = cache.get(key);
   if (!e) {
-    e = profile.type === "ollama" ? ollamaEmbedder(profile) : openAIEmbedder(profile);
+    switch (profile.type) {
+      case "ollama":
+        e = ollamaEmbedder(profile);
+        break;
+      case "gemini":
+        e = geminiEmbedder(profile);
+        break;
+      case "cohere":
+        e = cohereEmbedder(profile);
+        break;
+      case "azure-openai":
+        e = azureOpenAIEmbedder(profile);
+        break;
+      default:
+        e = openAIEmbedder(profile);
+    }
     cache.set(key, e);
   }
   return e;
@@ -128,6 +231,23 @@ export function toChromaEf(p: EmbeddingProfile): EmbeddingFunctionJson {
       return { type: "known", name: "default", config: {} };
     case "ollama":
       return { type: "known", name: "ollama", config: { url: normalizeOllamaUrl(p.baseUrl), model_name: p.model } };
+    case "gemini":
+      return { type: "known", name: "google_genai", config: { api_key_env_var: "GEMINI_API_KEY", model_name: p.model } };
+    case "cohere":
+      return { type: "known", name: "cohere", config: { api_key_env_var: "COHERE_API_KEY", model_name: p.model } };
+    case "azure-openai":
+      return {
+        type: "known",
+        name: "openai",
+        config: {
+          api_key_env_var: "AZURE_OPENAI_API_KEY",
+          api_type: "azure",
+          api_base: p.baseUrl ? trimSlash(p.baseUrl) : undefined,
+          api_version: p.apiVersion || DEFAULT_AZURE_API_VERSION,
+          deployment_id: p.model,
+          model_name: p.model,
+        },
+      };
     case "openai": {
       const config: Record<string, unknown> = { api_key_env_var: "OPENAI_API_KEY", model_name: p.model };
       if (p.baseUrl && trimSlash(p.baseUrl) !== DEFAULT_OPENAI_BASE) config.api_base = trimSlash(p.baseUrl);
@@ -143,7 +263,7 @@ const trimSlash = (s: string) => s.replace(/\/+$/, "");
 function matchDeclared(declared: EmbeddingFunctionJson | null | undefined, profiles: EmbeddingProfile[]) {
   if (!declared?.name || declared.type === "legacy" || declared.type === "unknown") return null;
   const cfg = declared.config ?? {};
-  const model = (cfg.model_name ?? cfg.model) as string | undefined;
+  const model = (cfg.model_name ?? cfg.model ?? cfg.deployment_id) as string | undefined;
   switch (declared.name) {
     case "default":
       return { profile: profiles.find((p) => p.type === "default")!, ephemeral: false };
@@ -160,7 +280,21 @@ function matchDeclared(declared: EmbeddingFunctionJson | null | undefined, profi
       };
       return { profile: ephemeral, ephemeral: true };
     }
+    case "google_genai":
+    case "google_generative_ai":
+    case "gemini": {
+      const found = profiles.find((p) => p.type === "gemini" && p.model === model);
+      return found ? { profile: found, ephemeral: false } : null;
+    }
+    case "cohere": {
+      const found = profiles.find((p) => p.type === "cohere" && p.model === model);
+      return found ? { profile: found, ephemeral: false } : null;
+    }
     case "openai": {
+      if (cfg.api_type === "azure") {
+        const found = profiles.find((p) => p.type === "azure-openai" && p.model === model);
+        return found ? { profile: found, ephemeral: false } : null;
+      }
       const base = trimSlash((cfg.api_base as string) || DEFAULT_OPENAI_BASE);
       const found = profiles.find(
         (p) => p.type === "openai" && p.model === model && trimSlash(p.baseUrl || DEFAULT_OPENAI_BASE) === base,

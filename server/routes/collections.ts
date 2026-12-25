@@ -6,8 +6,10 @@ import type {
   CollectionConfigurationJson,
   CollectionDetail,
   CollectionInfo,
+  CollectionSchema,
   GetRecordsResult,
   Metadata,
+  MetadataFieldStat,
   ProjectionResult,
   RecordRow,
   SearchResult,
@@ -134,6 +136,88 @@ export function collectionRoutes({ store, pool }: Deps) {
     return c.body(null, 204);
   });
 
+  r.get("/:name/schema", async (c) => {
+    const sample = z.coerce.number().int().min(10).max(2000).default(500).parse(c.req.query("sample"));
+    const s = await load(c);
+    const total = await s.rest.count(s.tenant, s.database, s.info.id);
+    if (total === 0) return c.json({ sampled: 0, total: 0, fields: [] } satisfies CollectionSchema);
+
+    const windows: Array<{ offset: number; limit: number }> = [];
+    if (total > sample) {
+      const size = 100;
+      const n = Math.ceil(sample / size);
+      const stride = total / n;
+      for (let i = 0; i < n; i++) windows.push({ offset: Math.floor(i * stride), limit: Math.min(size, sample - i * size) });
+    } else {
+      for (let off = 0; off < total; off += 500) windows.push({ offset: off, limit: Math.min(500, total - off) });
+    }
+    const pages = await mapLimit(windows, 4, (w) =>
+      s.rest.get(s.tenant, s.database, s.info.id, { ...w, include: ["metadatas"] }),
+    );
+    const metadatas = pages.flatMap((p) => p.metadatas ?? []);
+    const sampled = metadatas.length;
+    type FieldAcc = {
+      count: number;
+      types: Set<MetadataFieldStat["types"][number]>;
+      vals: Map<string, { value: string | number | boolean; count: number }>;
+      min?: number;
+      max?: number;
+    };
+    const acc = new Map<string, FieldAcc>();
+    for (const m of metadatas) {
+      if (!m) continue;
+      for (const [k, v] of Object.entries(m)) {
+        let f = acc.get(k);
+        if (!f) {
+          f = { count: 0, types: new Set(), vals: new Map() };
+          acc.set(k, f);
+        }
+        f.count++;
+        if (v === null) {
+          f.types.add("null");
+        } else if (Array.isArray(v)) {
+          f.types.add("array");
+          for (const item of v) {
+            if (typeof item === "string" || typeof item === "number" || typeof item === "boolean") {
+              const vk = `${typeof item}:${String(item)}`;
+              const cur = f.vals.get(vk);
+              if (cur) cur.count++;
+              else if (f.vals.size < 200) f.vals.set(vk, { value: item, count: 1 });
+            }
+          }
+        } else if (typeof v === "number") {
+          f.types.add("number");
+          f.min = f.min === undefined ? v : Math.min(f.min, v);
+          f.max = f.max === undefined ? v : Math.max(f.max, v);
+          const vk = `number:${v}`;
+          const cur = f.vals.get(vk);
+          if (cur) cur.count++;
+          else if (f.vals.size < 200) f.vals.set(vk, { value: v, count: 1 });
+        } else if (typeof v === "boolean" || typeof v === "string") {
+          f.types.add(typeof v === "boolean" ? "boolean" : "string");
+          const vk = `${typeof v}:${String(v)}`;
+          const cur = f.vals.get(vk);
+          if (cur) cur.count++;
+          else if (f.vals.size < 200) f.vals.set(vk, { value: v, count: 1 });
+        }
+      }
+    }
+    const fields: MetadataFieldStat[] = [...acc.entries()]
+      .sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))
+      .map(([key, f]) => {
+        const topValues = [...f.vals.values()].sort((a, b) => b.count - a.count).slice(0, 12);
+        return {
+          key,
+          count: f.count,
+          coverage: sampled ? f.count / sampled : 0,
+          types: [...f.types],
+          ...(topValues.length ? { topValues } : {}),
+          ...(f.min !== undefined ? { min: f.min, max: f.max } : {}),
+        };
+      });
+    return c.json({ sampled, total, fields } satisfies CollectionSchema);
+  });
+
   // ---- records -----------------------------------------------------------
 
   r.post("/:name/records/get", async (c) => {
@@ -171,6 +255,7 @@ export function collectionRoutes({ store, pool }: Deps) {
               document: z.string().nullish(),
               metadata,
               embedding: z.array(z.number()).nullish(),
+              uri: z.string().nullish(),
             }),
           )
           .min(1),
@@ -212,6 +297,67 @@ export function collectionRoutes({ store, pool }: Deps) {
     return c.json({ deleted: res?.deleted ?? input.ids?.length ?? null });
   });
 
+  r.post("/:name/records/batch-metadata", async (c) => {
+    const input = z
+      .object({
+        ids: z.array(z.string()).optional(),
+        where: filter,
+        whereDocument: filter,
+        set: metadata,
+        unset: z.array(z.string().trim().min(1)).optional(),
+      })
+      .parse(await c.req.json());
+    if (!input.ids?.length && !hasKeys(input.where) && !hasKeys(input.whereDocument)) {
+      throw new HTTPException(400, { message: "批量修改需要指定 ids 或过滤条件" });
+    }
+    const patch: Metadata = {};
+    for (const k of input.unset ?? []) patch[k] = null;
+    if (input.set) {
+      for (const [k, v] of Object.entries(input.set)) patch[k] = v as Metadata[string];
+    }
+    if (!Object.keys(patch).length) throw new HTTPException(400, { message: "请指定要设置或删除的 metadata 字段" });
+
+    const s = await load(c);
+    // Collect matching IDs first so mutating fields referenced in `where` doesn't shift offsets.
+    const matchedIds: string[] = [];
+    if (input.ids?.length && !hasKeys(input.where) && !hasKeys(input.whereDocument)) {
+      matchedIds.push(...input.ids);
+    } else {
+      for (let offset = 0; ; offset += EXPORT_BATCH) {
+        const page = await s.rest.get(s.tenant, s.database, s.info.id, {
+          offset,
+          limit: EXPORT_BATCH,
+          ids: input.ids,
+          where: input.where,
+          whereDocument: input.whereDocument,
+          include: [],
+        });
+        matchedIds.push(...page.ids);
+        if (page.ids.length < EXPORT_BATCH) break;
+      }
+    }
+    for (let i = 0; i < matchedIds.length; i += WRITE_BATCH) {
+      const chunk = matchedIds.slice(i, i + WRITE_BATCH);
+      await s.rest.write(s.tenant, s.database, s.info.id, "update", {
+        ids: chunk,
+        metadatas: chunk.map(() => patch),
+      });
+    }
+    return c.json({ updated: matchedIds.length });
+  });
+
+  r.post("/:name/records/truncate", async (c) => {
+    const s = await load(c);
+    let deleted = 0;
+    while (true) {
+      const page = await s.rest.get(s.tenant, s.database, s.info.id, { limit: WRITE_BATCH, include: [] });
+      if (!page.ids.length) break;
+      await s.rest.delete(s.tenant, s.database, s.info.id, { ids: page.ids });
+      deleted += page.ids.length;
+    }
+    return c.json({ deleted });
+  });
+
   // ---- export --------------------------------------------------------------
 
   /** Streams every matching record as JSONL or CSV; filters arrive as JSON-encoded query params. */
@@ -220,6 +366,7 @@ export function collectionRoutes({ store, pool }: Deps) {
       .object({
         format: z.enum(["jsonl", "csv"]).default("jsonl"),
         embeddings: z.enum(["0", "1"]).default("0"),
+        ids: z.string().optional(),
         where: z.string().optional(),
         whereDocument: z.string().optional(),
       })
@@ -232,6 +379,15 @@ export function collectionRoutes({ store, pool }: Deps) {
         throw new HTTPException(400, { message: `${label} 不是合法的 JSON 对象` });
       }
     };
+    let ids: string[] | undefined;
+    if (input.ids) {
+      try {
+        const parsed = z.array(z.string()).parse(JSON.parse(input.ids));
+        if (parsed.length) ids = parsed;
+      } catch {
+        throw new HTTPException(400, { message: "ids 不是合法的字符串数组" });
+      }
+    }
     const where = parseFilter(input.where, "where");
     const whereDocument = parseFilter(input.whereDocument, "where_document");
     const withEmbeddings = input.embeddings === "1";
@@ -246,6 +402,7 @@ export function collectionRoutes({ store, pool }: Deps) {
         const page = await s.rest.get(s.tenant, s.database, s.info.id, {
           offset,
           limit: EXPORT_BATCH,
+          ids,
           where,
           whereDocument,
           include: withEmbeddings ? ["documents", "metadatas", "embeddings", "uris"] : ["documents", "metadatas", "uris"],
@@ -335,11 +492,12 @@ export function collectionRoutes({ store, pool }: Deps) {
       .object({
         limit: z.number().int().min(10).max(10000).default(2000),
         where: filter,
+        whereDocument: filter,
         components: z.number().int().min(2).max(64).default(32),
       })
       .parse(await c.req.json());
     const s = await load(c);
-    const filtered = hasKeys(input.where);
+    const filtered = hasKeys(input.where) || hasKeys(input.whereDocument);
     const total = filtered ? null : await s.rest.count(s.tenant, s.database, s.info.id);
     const include = ["embeddings", "documents", "metadatas"] as const;
 
@@ -354,16 +512,18 @@ export function collectionRoutes({ store, pool }: Deps) {
       for (let off = 0; off < (total ?? input.limit); off += 500) windows.push({ offset: off, limit: Math.min(500, input.limit - off) });
     }
     const pages = await mapLimit(windows, 4, (w) =>
-      s.rest.get(s.tenant, s.database, s.info.id, { ...w, where: input.where, include: [...include] }),
+      s.rest.get(s.tenant, s.database, s.info.id, { ...w, where: input.where, whereDocument: input.whereDocument, include: [...include] }),
     );
     const rows = pages.flatMap(toRows).filter((row) => row.embedding?.length);
-    const { scores, explainedVariance } = pca(rows.map((row) => row.embedding!), input.components);
+    const { scores, explainedVariance, mean, basis } = pca(rows.map((row) => row.embedding!), input.components);
+    const round5 = (x: number) => Math.round(x * 1e5) / 1e5;
     const result: ProjectionResult = {
       ids: rows.map((row) => row.id),
       documents: rows.map((row) => (row.document && row.document.length > 400 ? `${row.document.slice(0, 400)}…` : row.document)),
       metadatas: rows.map((row) => row.metadata),
-      scores: scores.map((v) => v.map((x) => Math.round(x * 1e5) / 1e5)),
+      scores: scores.map((v) => v.map(round5)),
       explainedVariance,
+      pcaBasis: rows.length ? { mean: mean.map(round5), components: basis.map((axis) => axis.map(round5)) } : undefined,
       dimension: rows[0]?.embedding?.length ?? 0,
       total: total ?? rows.length,
       sampled: rows.length,
@@ -393,10 +553,13 @@ export function toRows(raw: RawGetResult): RecordRow[] {
 }
 
 /** Only send columns that at least one record sets, so omitted fields stay untouched on update. */
-function recordBatch(records: Array<{ id: string; document?: string | null; metadata?: unknown; embedding?: number[] | null }>): RecordBatch {
+function recordBatch(
+  records: Array<{ id: string; document?: string | null; metadata?: unknown; embedding?: number[] | null; uri?: string | null }>,
+): RecordBatch {
   const batch: RecordBatch = { ids: records.map((r) => r.id) };
   if (records.some((r) => r.embedding)) batch.embeddings = records.map((r) => r.embedding!);
   if (records.some((r) => r.document !== undefined)) batch.documents = records.map((r) => r.document ?? null);
   if (records.some((r) => r.metadata !== undefined)) batch.metadatas = records.map((r) => (r.metadata ?? null) as Metadata | null);
+  if (records.some((r) => r.uri !== undefined)) batch.uris = records.map((r) => r.uri ?? null);
   return batch;
 }

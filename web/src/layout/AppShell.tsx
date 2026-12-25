@@ -1,13 +1,17 @@
+import { useState } from "react";
 import { Outlet } from "react-router-dom";
+import { CommandPalette } from "@/components/CommandPalette";
 import { Sidebar } from "./Sidebar";
 
 export function AppShell() {
+  const [cmdOpen, setCmdOpen] = useState(false);
   return (
     <div className="flex h-full min-h-0">
-      <Sidebar />
+      <Sidebar onOpenCommand={() => setCmdOpen(true)} />
       <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <Outlet />
       </main>
+      <CommandPalette open={cmdOpen} onOpenChange={setCmdOpen} />
     </div>
   );
 }

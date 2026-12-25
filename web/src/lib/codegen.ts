@@ -15,7 +15,7 @@ export interface CodeTarget {
 type Filter = Record<string, unknown> | null | undefined;
 
 export type CodeOp =
-  | { kind: "get"; where?: Filter; whereDocument?: Filter; limit: number; offset: number }
+  | { kind: "get"; ids?: string[] | null; where?: Filter; whereDocument?: Filter; limit: number; offset: number }
   | {
       kind: "query";
       text?: string;
@@ -80,7 +80,13 @@ function python(t: CodeTarget, op: CodeOp) {
     ...(has(whereDocument) ? [`where_document=${py(whereDocument)}`] : []),
   ];
   if (op.kind === "get") {
-    lines.push(`results = collection.get(${[...filters(op.where, op.whereDocument), `limit=${op.limit}`, `offset=${op.offset}`].join(", ")})`);
+    const args = [
+      ...(op.ids?.length ? [`ids=${py(op.ids)}`] : []),
+      ...filters(op.where, op.whereDocument),
+      `limit=${op.limit}`,
+      `offset=${op.offset}`,
+    ];
+    lines.push(`results = collection.get(${args.join(", ")})`);
   } else {
     let query: string;
     if (op.embedding) query = `query_embeddings=[${py(op.embedding)}]`;
@@ -115,7 +121,13 @@ function javascript(t: CodeTarget, op: CodeOp) {
     ...(has(whereDocument) ? [`whereDocument: ${js(whereDocument)}`] : []),
   ];
   if (op.kind === "get") {
-    lines.push(`const results = await collection.get({ ${[...filters(op.where, op.whereDocument), `limit: ${op.limit}`, `offset: ${op.offset}`].join(", ")} });`);
+    const args = [
+      ...(op.ids?.length ? [`ids: ${js(op.ids)}`] : []),
+      ...filters(op.where, op.whereDocument),
+      `limit: ${op.limit}`,
+      `offset: ${op.offset}`,
+    ];
+    lines.push(`const results = await collection.get({ ${args.join(", ")} });`);
   } else {
     let query: string;
     if (op.embedding) query = `queryEmbeddings: [${js(op.embedding)}]`;
@@ -139,6 +151,7 @@ function curl(t: CodeTarget, op: CodeOp) {
   const body: Record<string, unknown> = {};
   const comment: string[] = [];
   if (op.kind === "get") {
+    if (op.ids?.length) body.ids = op.ids;
     Object.assign(body, { limit: op.limit, offset: op.offset, include: ["documents", "metadatas"] });
   } else {
     const vec = op.embedding ?? op.queryEmbedding;

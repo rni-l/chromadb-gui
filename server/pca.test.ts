@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pca } from "./pca.ts";
+import { pca, projectPoint } from "./pca.ts";
 
 /** Points on a noisy plane embedded in `dim` dimensions; variance concentrated on two axes. */
 function planeData(n: number, dim: number) {
@@ -37,5 +37,19 @@ describe("pca", () => {
     expect(pca([], 2).scores).toEqual([]);
     expect(pca([[1, 2, 3]], 2).scores).toEqual([[0, 0]]);
     expect(pca([[1, 1], [1, 1]], 2).explainedVariance).toEqual([0, 0]);
+  });
+
+  it("projects points with pcaBasis matching training scores (exact & randomized)", () => {
+    for (const dim of [32, 300]) {
+      const data = planeData(60, dim);
+      const res = pca(data, 4);
+      expect(res.mean).toHaveLength(dim);
+      expect(res.basis).toHaveLength(2);
+      for (const idx of [0, 15, 59]) {
+        const projected = projectPoint(data[idx], res.mean, res.basis)!;
+        expect(projected[0]).toBeCloseTo(res.scores[idx][0], 5);
+        expect(projected[1]).toBeCloseTo(res.scores[idx][1], 5);
+      }
+    }
   });
 });
